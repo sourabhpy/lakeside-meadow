@@ -17,6 +17,8 @@ import {
   IconVolumeOff,
   IconClock,
   IconDice5,
+  IconArrowUpRight,
+  IconBrandGithub,
 } from "@tabler/icons-react";
 import {
   subscribeToTheme,
@@ -2439,6 +2441,8 @@ function LakesideMeadowComponent() {
         targetYawRef.current = nextYaw;
         return;
       }
+      const targetEl = pe.target as HTMLElement | null;
+      if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
       pushPointerSample(pe.clientX, pe.clientY);
 
       if (heldTuft && pe.pointerId === heldTuft.pointerId) {
@@ -2475,9 +2479,13 @@ function LakesideMeadowComponent() {
     };
     const onTouchMove = (e: Event) => {
       const te = e as TouchEvent;
+      const targetEl = te.target as HTMLElement | null;
+      if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
       if (te.touches[0]) pushPointerSample(te.touches[0].clientX, te.touches[0].clientY);
     };
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: Event) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
       hover.targetStrength = 0;
       lastPtr.active = false;
       releasePluckedTuft();
@@ -3602,10 +3610,25 @@ function LakesideMeadowComponent() {
         <canvas ref={overlayCanvasRef} className="absolute inset-0 z-[2] h-full w-full block" />
       </div>
 
+      {/* Bottom-Left Attribution Link */}
+      <a
+        href="https://github.com/sourabhpy/lakeside-meadow"
+        target="_blank"
+        rel="noopener noreferrer"
+        className={`fixed left-4 sm:left-6 lg:bottom-5 lg:left-8 z-[40] inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-white/75 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-lg backdrop-blur-md transition-all hover:bg-white/90 dark:border-white/15 dark:bg-slate-900/75 dark:text-slate-200 dark:hover:bg-slate-800/90 cursor-pointer select-none touch-manipulation ${timeOpen
+          ? "bottom-[max(8.75rem,calc(env(safe-area-inset-bottom)+7.75rem))]"
+          : "bottom-[max(4.5rem,calc(env(safe-area-inset-bottom)+3.5rem))]"
+          }`}
+      >
+        <IconBrandGithub size={14} stroke={2.1} aria-hidden="true" />
+        <span>A project by Sourabh Sharma</span>
+        <IconArrowUpRight size={13} stroke={2.2} aria-hidden="true" />
+      </a>
+
       {/* Glassmorphic Weather, Custom Time & Ambient Sound Controls */}
       <div
         ref={controlsRef}
-        className="pointer-events-none select-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] inset-x-4 sm:inset-x-6 lg:inset-x-auto lg:bottom-5 lg:right-8 z-[35] flex flex-col items-end gap-2"
+        className="pointer-events-none select-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-4 sm:right-6 lg:bottom-5 lg:right-8 z-[40] flex flex-col items-end gap-2"
       >
         {timeOpen && (
           <div className="pointer-events-auto w-[calc(100vw-2rem)] sm:w-auto flex flex-col gap-1 rounded-2xl border border-white/35 bg-white/85 px-3 py-1.5 shadow-lg backdrop-blur-md dark:border-white/15 dark:bg-slate-900/85">
@@ -3668,7 +3691,7 @@ function LakesideMeadowComponent() {
           </div>
         )}
 
-        <div className="pointer-events-auto flex w-full items-center justify-end gap-2 lg:w-auto">
+        <div className="pointer-events-auto flex items-center justify-end gap-2 touch-manipulation">
           <div className="flex items-center gap-2">
             <button
               type="button"

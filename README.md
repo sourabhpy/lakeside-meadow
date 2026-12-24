@@ -2,13 +2,15 @@
 
 An interactive, full-screen **WebGL2 + Canvas 2D** 3D lakeside meadow world built with Next.js, featuring procedural terrain, instanced grass and wildflowers, dynamic sky and celestial cycles, weather physics, and layered ambient & procedural audio.
 
+**Try Now:** [https://lakeside-meadow.vercel.app/](https://lakeside-meadow.vercel.app/)
+
 ## The Scene
 
 - **3D Terrain & Lake:** Procedural rolling hillside meadow overlooking a reflective lake with animated water ripples, shoreline highlights, distant mountains, and a subtle bloom/composite post-processing pass.
 - **Instanced Grass & Wildflowers:** Thousands of wind-reactive grass blades and meadow wildflowers rendered with custom WebGL2 shaders, responding dynamically to wind speed, wind direction, and pointer physics.
 - **Dynamic Sky & Celestial Cycle:** Continuous 24-hour sun and moon arc (`6:15 AM` sunrise to `5:45 PM` sunset; `6:15 PM` moonrise to `5:45 AM` moonset), twilight transitions, drifting volumetric-style clouds, twinkling night stars, and fireflies at dusk/night.
 - **Atmospheric Weather:** Clear day/night, breezy wind gusts, and rainstorms complete with falling rain streaks, darkened storm clouds, occasional lightning bolts, and delayed thunderclaps.
-- **Props & Wildlife:** Distant lakeside silhouette details, animated birds in flight, and fireflies that glow during nighttime hours.
+- **Props & Wildlife:** Distant lakeside silhouette details, animated butterflies in flight and rest, and fireflies that glow during nighttime hours.
 
 ## Interactions & Controls
 
