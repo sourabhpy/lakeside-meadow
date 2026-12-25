@@ -757,6 +757,228 @@ void main() {
   outColor = vec4(col, 1.0);
 }`;
 
+const TREE_BARK_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_norm;
+layout(location = 2) in vec3 a_color;
+layout(location = 3) in float a_flex;
+
+uniform mat4 u_projView;
+uniform float u_grassPhase;
+uniform float u_windAmp;
+uniform vec2 u_windDir;
+uniform vec3 u_pullVec;
+uniform vec3 u_pullOrigin;
+uniform vec3 u_treeBase;
+
+out vec3 v_norm;
+out vec3 v_color;
+out float v_z;
+
+vec3 rotAxis(vec3 v, vec3 k, float ang) {
+  float c = cos(ang);
+  float s = sin(ang);
+  return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
+}
+
+vec3 applyTreeDeform(vec3 wp, float flex, inout vec3 nrm) {
+  float dSq = dot(wp - u_pullOrigin, wp - u_pullOrigin);
+  float localProx = exp(-dSq * 0.008);
+  float effFlex = flex * (0.82 + 0.34 * localProx);
+  float windSway = sin(u_grassPhase * 0.85 + wp.x * 0.25) * u_windAmp * 0.32 * flex;
+  vec3 totalPull = u_pullVec * effFlex + vec3(u_windDir.x, 0.0, u_windDir.y) * windSway;
+  float hLen = length(totalPull.xz);
+  vec3 rel = wp - u_treeBase;
+  if (hLen > 0.001) {
+    vec3 axis = normalize(vec3(totalPull.z, 0.0, -totalPull.x));
+    float ang = min(0.68, hLen * 0.044);
+    rel = rotAxis(rel, axis, ang);
+    nrm = normalize(rotAxis(nrm, axis, ang));
+  }
+  vec3 displaced = u_treeBase + rel + vec3(totalPull.x * 0.22, totalPull.y * 0.72, totalPull.z * 0.22);
+  return displaced;
+}
+
+void main() {
+  vec3 nrm = normalize(a_norm);
+  vec3 wp = applyTreeDeform(a_pos, a_flex, nrm);
+  vec4 clip = u_projView * vec4(wp, 1.0);
+  v_norm = nrm;
+  v_color = a_color;
+  v_z = clip.w * -1.0;
+  gl_Position = clip;
+}`;
+
+const TREE_BARK_FRAG = `#version 300 es
+precision highp float;
+in vec3 v_norm;
+in vec3 v_color;
+in float v_z;
+
+uniform float u_dark;
+uniform float u_rain;
+uniform float u_evening;
+uniform vec3 u_sunDir;
+uniform vec3 u_moonDir;
+
+out vec4 outColor;
+
+void main() {
+  vec3 lightDir = normalize(mix(u_sunDir, u_moonDir, u_dark));
+  float diff = max(dot(v_norm, lightDir), 0.0);
+  float hemi = 0.5 + 0.5 * v_norm.y;
+  float light = 0.36 + diff * 0.54 + hemi * 0.14;
+
+  vec3 dayTint = mix(vec3(1.0, 0.98, 0.93), vec3(1.0, 0.68, 0.50), u_evening * 0.72);
+  vec3 dayCol = v_color * light * dayTint * (1.0 - u_rain * 0.22);
+  vec3 nightCol = v_color * (0.16 + diff * 0.22 + hemi * 0.06) * vec3(0.64, 0.76, 1.0);
+  vec3 col = mix(dayCol, nightCol, u_dark);
+
+  float fogT = smoothstep(-70.0, -175.0, v_z);
+  vec3 dayFog = mix(vec3(0.84, 0.85, 0.76), vec3(0.90, 0.54, 0.38), u_evening * 0.8);
+  dayFog = mix(dayFog, vec3(0.58, 0.63, 0.66), u_rain * 0.8);
+  vec3 nightFog = vec3(0.09, 0.15, 0.22);
+  col = mix(col, mix(dayFog, nightFog, u_dark), fogT * 0.30);
+  outColor = vec4(col, 1.0);
+}`;
+
+const TREE_LEAF_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 a_quad; // [-0.5..0.5, 0..1]
+layout(location = 1) in vec4 a_instPos; // xyz = world pos, w = flex
+layout(location = 2) in vec4 a_instMeta; // x = yaw, y = pitch, z = size, w = shade/phase
+
+uniform mat4 u_projView;
+uniform float u_grassPhase;
+uniform float u_windAmp;
+uniform vec2 u_windDir;
+uniform vec3 u_pullVec;
+uniform vec3 u_pullOrigin;
+uniform vec3 u_treeBase;
+uniform vec3 u_canopyCenter;
+
+out vec2 v_uv;
+out vec3 v_norm;
+out float v_shade;
+out float v_sunHeight;
+out float v_ao;
+out float v_z;
+
+vec3 rotLeafAxis(vec3 v, vec3 k, float ang) {
+  float c = cos(ang);
+  float s = sin(ang);
+  return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
+}
+
+void main() {
+  vec3 basePos = a_instPos.xyz;
+  float flex = a_instPos.w;
+  float yaw = a_instMeta.x;
+  float pitch = a_instMeta.y;
+  float size = a_instMeta.z;
+  float meta = a_instMeta.w;
+
+  float dSq = dot(basePos - u_pullOrigin, basePos - u_pullOrigin);
+  float localProx = exp(-dSq * 0.008);
+  float effFlex = flex * (0.82 + 0.34 * localProx);
+
+  float flutter = sin(u_grassPhase * 2.5 + meta * 24.0) * (0.045 + u_windAmp * 0.38);
+  float branchSway = sin(u_grassPhase * 0.9 + basePos.x * 0.3) * u_windAmp * 0.62 * flex;
+  vec3 totalPull = u_pullVec * effFlex + vec3(u_windDir.x, 0.0, u_windDir.y) * branchSway;
+
+  float cy = cos(yaw + flutter);
+  float sy = sin(yaw + flutter);
+  float cp = cos(pitch + flutter * 0.7);
+  float sp = sin(pitch + flutter * 0.7);
+
+  vec3 right = vec3(cy, 0.0, -sy);
+  vec3 up = vec3(sy * sp, cp, cy * sp);
+
+  vec3 rel = basePos - u_treeBase;
+  float hLen = length(totalPull.xz);
+  if (hLen > 0.001) {
+    vec3 axis = normalize(vec3(totalPull.z, 0.0, -totalPull.x));
+    float ang = min(0.68, hLen * 0.044);
+    rel = rotLeafAxis(rel, axis, ang);
+    right = rotLeafAxis(right, axis, ang);
+    up = rotLeafAxis(up, axis, ang);
+  }
+
+  vec3 anchor = u_treeBase + rel + vec3(totalPull.x * 0.22, totalPull.y * 0.72, totalPull.z * 0.22);
+  vec3 norm = normalize(cross(right, up));
+
+  vec3 wp = anchor + right * (a_quad.x * size) + up * (a_quad.y * size * 1.32);
+  vec4 clip = u_projView * vec4(wp, 1.0);
+  v_uv = vec2(a_quad.x + 0.5, a_quad.y);
+  v_norm = norm;
+  v_shade = fract(meta * 7.13);
+  v_sunHeight = clamp((basePos.y - 22.0) / 18.0, 0.0, 1.0);
+  float radial = clamp(length(basePos - u_canopyCenter) / 12.0, 0.0, 1.0);
+  v_ao = 0.38 + 0.62 * smoothstep(0.05, 0.98, radial);
+  v_z = clip.w * -1.0;
+  gl_Position = clip;
+}`;
+
+const TREE_LEAF_FRAG = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+in vec3 v_norm;
+in float v_shade;
+in float v_sunHeight;
+in float v_ao;
+in float v_z;
+
+uniform float u_dark;
+uniform float u_rain;
+uniform float u_evening;
+uniform vec3 u_sunDir;
+uniform vec3 u_moonDir;
+
+out vec4 outColor;
+
+void main() {
+  float u = v_uv.x - 0.5;
+  float v = v_uv.y;
+  float widthAtV = sin(pow(clamp(v, 0.0, 1.0), 0.65) * 3.14159265) * 0.46;
+  widthAtV += sin(v * 26.0) * 0.016 * sin(v * 3.14159265);
+  if (abs(u) > widthAtV || v < 0.03 || v > 0.99) discard;
+
+  vec3 lightDir = normalize(mix(u_sunDir, u_moonDir, u_dark));
+  float ndl = dot(v_norm, lightDir);
+  float diff = max(ndl, 0.0) * 0.72 + max(-ndl, 0.0) * 0.32;
+  float leafT = clamp(v_sunHeight * 0.58 + diff * 0.34 + v_shade * 0.15 - 0.06, 0.0, 1.0);
+
+  vec3 dayRoot = mix(vec3(0.08, 0.18, 0.04), vec3(0.07, 0.15, 0.05), u_rain * 0.6);
+  vec3 dayMid  = mix(vec3(0.24, 0.46, 0.11), vec3(0.18, 0.35, 0.11), u_rain * 0.6);
+  vec3 dayTip  = mix(vec3(0.54, 0.72, 0.24), vec3(0.32, 0.48, 0.19), u_rain * 0.65);
+  dayTip = mix(dayTip, vec3(0.66, 0.75, 0.30), v_shade * 0.45);
+  dayTip = mix(dayTip, vec3(0.82, 0.50, 0.22), u_evening * 0.58);
+
+  vec3 nightRoot = vec3(0.015, 0.04, 0.025);
+  vec3 nightMid  = vec3(0.055, 0.14, 0.085);
+  vec3 nightTip  = mix(vec3(0.11, 0.24, 0.15), vec3(0.15, 0.30, 0.19), v_shade * 0.4);
+
+  vec3 rootCol = mix(dayRoot, nightRoot, u_dark);
+  vec3 midCol  = mix(dayMid, nightMid, u_dark);
+  vec3 tipCol  = mix(dayTip, nightTip, u_dark);
+
+  vec3 col = mix(rootCol, midCol, smoothstep(0.0, 0.48, leafT));
+  col = mix(col, tipCol, smoothstep(0.48, 1.0, leafT));
+  col *= mix(1.0, v_ao, 1.0 - u_dark * 0.40);
+
+  float midrib = smoothstep(0.035, 0.0, abs(u)) * 0.08;
+  col += midrib * mix(vec3(0.95, 1.0, 0.65), vec3(0.3, 0.5, 0.4), u_dark);
+  col += vec3(0.07, 0.09, 0.10) * u_rain * smoothstep(0.55, 1.0, leafT);
+
+  float fogT = smoothstep(-70.0, -175.0, v_z);
+  vec3 dayFog = mix(vec3(0.82, 0.84, 0.68), vec3(0.92, 0.52, 0.36), u_evening * 0.8);
+  dayFog = mix(dayFog, vec3(0.56, 0.62, 0.63), u_rain * 0.8);
+  vec3 nightFog = vec3(0.08, 0.14, 0.20);
+  col = mix(col, mix(dayFog, nightFog, u_dark), fogT * 0.32);
+  outColor = vec4(col, 1.0);
+}`;
+
 const GRASS_VERT = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_blade;    // x: -1..1 width, y: 0..1 height t
@@ -1615,6 +1837,311 @@ function buildRanchPropsGeometry(): {
   return { data: new Float32Array(arr), wheelPivot };
 }
 
+function buildTreeGeometry(isMobileTier: boolean): {
+  barkData: Float32Array;
+  leafInstPos: Float32Array;
+  leafInstMeta: Float32Array;
+  leafCount: number;
+  treeBase: [number, number, number];
+  canopyCenter: [number, number, number];
+} {
+  const rng = createRng(20260814);
+  const treeX = 73.0;
+  const treeZ = 68.0;
+  const treeY = hillHeight(treeX, treeZ) - 0.55;
+  const treeBase: [number, number, number] = [treeX, treeY, treeZ];
+  const canopyCenter: [number, number, number] = [treeX, treeY + 17.5, treeZ];
+
+  const barkVerts: number[] = [];
+  const pushBarkTri = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    n0: [number, number, number],
+    n1: [number, number, number],
+    n2: [number, number, number],
+    c0: [number, number, number],
+    c1: [number, number, number],
+    c2: [number, number, number],
+    f0: number,
+    f1: number,
+    f2: number,
+  ) => {
+    barkVerts.push(
+      p0[0], p0[1], p0[2], n0[0], n0[1], n0[2], c0[0], c0[1], c0[2], f0,
+      p1[0], p1[1], p1[2], n1[0], n1[1], n1[2], c1[0], c1[1], c1[2], f1,
+      p2[0], p2[1], p2[2], n2[0], n2[1], n2[2], c2[0], c2[1], c2[2], f2,
+    );
+  };
+
+  const pushBranchTube = (
+    pts: [number, number, number][],
+    radii: number[],
+    flexes: number[],
+    sides: number,
+  ) => {
+    const rings: { p: [number, number, number]; n: [number, number, number]; c: [number, number, number]; f: number }[][] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = next[0] - prev[0];
+      let ty = next[1] - prev[1];
+      let tz = next[2] - prev[2];
+      const tLen = Math.hypot(tx, ty, tz) || 1;
+      tx /= tLen; ty /= tLen; tz /= tLen;
+
+      const refX = Math.abs(ty) > 0.9 ? 1 : 0;
+      const refY = Math.abs(ty) > 0.9 ? 0 : 1;
+      let rx = ty * 0 - tz * refY;
+      let ry = tz * refX - tx * 0;
+      let rz = tx * refY - ty * refX;
+      const rLen = Math.hypot(rx, ry, rz) || 1;
+      rx /= rLen; ry /= rLen; rz /= rLen;
+      const bx = ty * rz - tz * ry;
+      const by = tz * rx - tx * rz;
+      const bz = tx * ry - ty * rx;
+
+      const ring: { p: [number, number, number]; n: [number, number, number]; c: [number, number, number]; f: number }[] = [];
+      for (let s = 0; s < sides; s++) {
+        const ang = (s / sides) * Math.PI * 2;
+        const cs = Math.cos(ang);
+        const sn = Math.sin(ang);
+        const nx = rx * cs + bx * sn;
+        const ny = ry * cs + by * sn;
+        const nz = rz * cs + bz * sn;
+        const rad = radii[i] * (i === 0 ? 1.0 + 0.14 * Math.sin(ang * 4.0) : 1.0);
+        const shade = 0.84 + 0.22 * (0.5 + 0.5 * Math.sin(ang * 3.0 + i * 1.1));
+        const gRaw = Math.max(0, Math.min(1, 1.0 - (radii[i] - 0.012) / 0.24));
+        const gBlend = gRaw * gRaw * (3 - 2 * gRaw);
+        const barkR = 0.34 * shade;
+        const barkG = 0.23 * shade;
+        const barkB = 0.15 * shade;
+        const twigR = 0.18 * shade;
+        const twigG = 0.38 * shade;
+        const twigB = 0.10 * shade;
+        ring.push({
+          p: [p[0] + nx * rad, p[1] + ny * rad, p[2] + nz * rad],
+          n: [nx, ny, nz],
+          c: [
+            barkR + (twigR - barkR) * gBlend,
+            barkG + (twigG - barkG) * gBlend,
+            barkB + (twigB - barkB) * gBlend,
+          ],
+          f: flexes[i],
+        });
+      }
+      rings.push(ring);
+    }
+
+    for (let i = 0; i < rings.length - 1; i++) {
+      const rA = rings[i];
+      const rB = rings[i + 1];
+      for (let s = 0; s < sides; s++) {
+        const sNext = (s + 1) % sides;
+        const a0 = rA[s];
+        const a1 = rA[sNext];
+        const b0 = rB[s];
+        const b1 = rB[sNext];
+        pushBarkTri(a0.p, a1.p, b1.p, a0.n, a1.n, b1.n, a0.c, a1.c, b1.c, a0.f, a1.f, b1.f);
+        pushBarkTri(a0.p, b1.p, b0.p, a0.n, b1.n, b0.n, a0.c, b1.c, b0.c, a0.f, b1.f, b0.f);
+      }
+    }
+  };
+
+  const trunkPts: [number, number, number][] = [
+    [treeX, treeY, treeZ],
+    [treeX - 0.10, treeY + 3.2, treeZ + 0.14],
+    [treeX - 0.24, treeY + 6.8, treeZ + 0.34],
+    [treeX - 0.38, treeY + 10.2, treeZ + 0.54],
+    [treeX - 0.52, treeY + 13.4, treeZ + 0.74],
+  ];
+  const trunkRadii = [2.10, 1.44, 1.12, 0.88, 0.64];
+  const trunkFlexes = [0.0, 0.06, 0.18, 0.34, 0.48];
+  pushBranchTube(trunkPts, trunkRadii, trunkFlexes, 8);
+
+  const leafClusters: { x: number; y: number; z: number; flex: number; radius: number }[] = [];
+
+  const growBranch = (
+    start: [number, number, number],
+    dir: [number, number, number],
+    length: number,
+    rad0: number,
+    flex0: number,
+    depth: number,
+  ) => {
+    const steps = depth === 0 ? 4 : depth === 1 ? 3 : 2;
+    const pts: [number, number, number][] = [start];
+    const radii: number[] = [rad0];
+    const flexes: number[] = [flex0];
+
+    let cx = start[0];
+    let cy = start[1];
+    let cz = start[2];
+    let dx = dir[0];
+    let dy = dir[1];
+    let dz = dir[2];
+    let curFlex = flex0;
+
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const segLen = length / steps;
+      dx += (rng() - 0.5) * 0.28;
+      dy += (rng() - 0.38) * 0.22;
+      dz += (rng() - 0.5) * 0.28;
+      const dLen = Math.hypot(dx, dy, dz) || 1;
+      dx /= dLen; dy /= dLen; dz /= dLen;
+      cx += dx * segLen;
+      cy += dy * segLen;
+      cz += dz * segLen;
+      curFlex = Math.min(1.08, flex0 + t * (depth === 0 ? 0.26 : depth === 1 ? 0.16 : 0.10));
+      pts.push([cx, cy, cz]);
+      const taperAmt = depth === 3 ? 0.96 : depth === 2 ? 0.84 : depth === 1 ? 0.72 : 0.62;
+      radii.push(Math.max(0.008, rad0 * (1 - t * taperAmt)));
+      flexes.push(curFlex);
+
+      if ((depth === 0 && s >= 2) || depth >= 1) {
+        leafClusters.push({
+          x: cx,
+          y: cy,
+          z: cz,
+          flex: curFlex,
+          radius: depth === 0 ? 2.4 : depth === 1 ? 2.5 : depth === 2 ? 2.0 : 1.6,
+        });
+      }
+    }
+
+    pushBranchTube(pts, radii, flexes, depth === 0 ? 6 : depth === 1 ? 5 : 4);
+
+    if (depth < 3) {
+      const subCount = depth === 0 ? 4 : depth === 1 ? 3 : 2;
+      for (let k = 0; k < subCount; k++) {
+        const yaw = rng() * Math.PI * 2;
+        const spread = depth === 0 ? 0.65 : depth === 1 ? 0.60 : 0.56;
+        const sx = dx + Math.cos(yaw) * spread;
+        const sy = Math.max(-0.16, dy + (rng() - 0.36) * 0.68);
+        const sz = dz + Math.sin(yaw) * spread;
+        const sLen = Math.hypot(sx, sy, sz) || 1;
+        const spawnIdx = Math.max(1, Math.min(steps, Math.floor(1 + (k / Math.max(1, subCount - 1)) * (steps - 1))));
+        growBranch(
+          pts[spawnIdx],
+          [sx / sLen, sy / sLen, sz / sLen],
+          length * (depth === 0 ? 0.68 : depth === 1 ? 0.64 : 0.58),
+          radii[spawnIdx] * 0.66,
+          flexes[spawnIdx],
+          depth + 1,
+        );
+      }
+    }
+  };
+
+  for (let b = 0; b < 10; b++) {
+    const az = (b / 10) * Math.PI * 2 + (rng() - 0.5) * 0.32;
+    const startIdx = b < 4 ? 3 : 4;
+    const pitchUp = b < 4 ? 0.22 + rng() * 0.24 : b < 8 ? 0.45 + rng() * 0.30 : 0.72 + rng() * 0.26;
+    const bx = Math.cos(az) * 0.88;
+    const by = pitchUp;
+    const bz = Math.sin(az) * 0.88;
+    const bLen = Math.hypot(bx, by, bz) || 1;
+    growBranch(
+      trunkPts[startIdx],
+      [bx / bLen, by / bLen, bz / bLen],
+      (b < 4 ? 10.0 : b < 8 ? 9.8 : 10.4) + rng() * 2.2,
+      trunkRadii[startIdx] * 0.66,
+      trunkFlexes[startIdx],
+      0,
+    );
+  }
+  // Extra limbs filling out the left portion of the tree as seen from the camera
+  for (let lb = 0; lb < 4; lb++) {
+    const az = -0.96 + (lb - 1.5) * 0.42 + (rng() - 0.5) * 0.18;
+    const startIdx = lb < 2 ? 2 : 3;
+    const pitchUp = lb < 2 ? 0.20 + rng() * 0.22 : 0.42 + rng() * 0.24;
+    const bx = Math.cos(az) * 0.90;
+    const by = pitchUp;
+    const bz = Math.sin(az) * 0.90;
+    const bLen = Math.hypot(bx, by, bz) || 1;
+    growBranch(
+      trunkPts[startIdx],
+      [bx / bLen, by / bLen, bz / bLen],
+      9.6 + rng() * 2.4,
+      trunkRadii[startIdx] * 0.62,
+      trunkFlexes[startIdx],
+      0,
+    );
+  }
+  // Extra depth limbs extending onto the far/other side (+forward) and near side (-forward) for full 3D depth
+  for (let db = 0; db < 6; db++) {
+    const isFarSide = db < 4;
+    const baseAz = isFarSide ? 0.61 : 0.61 + Math.PI;
+    const az = baseAz + (rng() - 0.5) * 1.15;
+    const startIdx = db % 2 === 0 ? 2 : 3;
+    const pitchUp = isFarSide ? 0.18 + rng() * 0.38 : 0.26 + rng() * 0.34;
+    const bx = Math.cos(az) * 0.92;
+    const by = pitchUp;
+    const bz = Math.sin(az) * 0.92;
+    const bLen = Math.hypot(bx, by, bz) || 1;
+    growBranch(
+      trunkPts[startIdx],
+      [bx / bLen, by / bLen, bz / bLen],
+      (isFarSide ? 10.5 : 9.4) + rng() * 2.4,
+      trunkRadii[startIdx] * 0.62,
+      trunkFlexes[startIdx],
+      0,
+    );
+  }
+  // Central branch extending directly toward the camera from the mid-trunk
+  {
+    const cx = -0.82;
+    const cy = 0.28;
+    const cz = -0.57;
+    const cLen = Math.hypot(cx, cy, cz) || 1;
+    growBranch(
+      trunkPts[3],
+      [cx / cLen, cy / cLen, cz / cLen],
+      10.4,
+      trunkRadii[3] * 0.68,
+      trunkFlexes[3],
+      0,
+    );
+  }
+  growBranch(trunkPts[4], [-0.08, 0.96, 0.12], 10.8, 0.56, 0.48, 0);
+  growBranch(trunkPts[4], [-0.14, 0.93, 0.20], 9.8, 0.48, 0.48, 0);
+
+  const targetLeaves = isMobileTier ? 34000 : 62000;
+  const leafInstPos = new Float32Array(targetLeaves * 4);
+  const leafInstMeta = new Float32Array(targetLeaves * 4);
+
+  for (let i = 0; i < targetLeaves; i++) {
+    const cl = leafClusters[i % leafClusters.length];
+    const theta = rng() * Math.PI * 2;
+    const phi = Math.acos(2 * rng() - 1);
+    const r = Math.pow(rng(), 0.62) * cl.radius;
+    const lx = cl.x + Math.sin(phi) * Math.cos(theta) * r;
+    const ly = cl.y + Math.cos(phi) * r * 0.78;
+    const lz = cl.z + Math.sin(phi) * Math.sin(theta) * r;
+
+    leafInstPos[i * 4 + 0] = lx;
+    leafInstPos[i * 4 + 1] = ly;
+    leafInstPos[i * 4 + 2] = lz;
+    leafInstPos[i * 4 + 3] = Math.min(1.12, cl.flex + (r / Math.max(0.5, cl.radius)) * 0.12);
+
+    leafInstMeta[i * 4 + 0] = rng() * Math.PI * 2;
+    leafInstMeta[i * 4 + 1] = (rng() - 0.5) * 1.6;
+    leafInstMeta[i * 4 + 2] = 0.24 + rng() * 0.17;
+    leafInstMeta[i * 4 + 3] = rng();
+  }
+
+  return {
+    barkData: new Float32Array(barkVerts),
+    leafInstPos,
+    leafInstMeta,
+    leafCount: targetLeaves,
+    treeBase,
+    canopyCenter,
+  };
+}
+
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type);
   if (!s) return null;
@@ -1804,6 +2331,8 @@ function LakesideMeadowComponent() {
     const lightningProg = gl ? createProgram(gl, LIGHTNING_VERT, LIGHTNING_FRAG) : null;
     const terrainProg = gl ? createProgram(gl, TERRAIN_VERT, TERRAIN_FRAG) : null;
     const propProg = gl ? createProgram(gl, PROP_VERT, PROP_FRAG) : null;
+    const treeBarkProg = gl ? createProgram(gl, TREE_BARK_VERT, TREE_BARK_FRAG) : null;
+    const treeLeafProg = gl ? createProgram(gl, TREE_LEAF_VERT, TREE_LEAF_FRAG) : null;
     const grassProg = gl ? createProgram(gl, GRASS_VERT, GRASS_FRAG) : null;
     const flowerProg = gl ? createProgram(gl, FLOWER_VERT, FLOWER_FRAG) : null;
     const lakeProg = gl ? createProgram(gl, LAKE_VERT, LAKE_FRAG) : null;
@@ -1853,6 +2382,14 @@ function LakesideMeadowComponent() {
       "u_projView", "u_wheelAngle", "u_wheelPivot", "u_dark", "u_rain",
       "u_evening", "u_sunDir", "u_moonDir",
     ]);
+    const treeBarkU = getUniforms(treeBarkProg, [
+      "u_projView", "u_grassPhase", "u_windAmp", "u_windDir", "u_pullVec", "u_pullOrigin", "u_treeBase",
+      "u_dark", "u_rain", "u_evening", "u_sunDir", "u_moonDir",
+    ]);
+    const treeLeafU = getUniforms(treeLeafProg, [
+      "u_projView", "u_grassPhase", "u_windAmp", "u_windDir", "u_pullVec", "u_pullOrigin", "u_treeBase", "u_canopyCenter",
+      "u_dark", "u_rain", "u_evening", "u_sunDir", "u_moonDir",
+    ]);
     const grassU = getUniforms(grassProg, [
       "u_projView", "u_grassPhase", "u_windAmp", "u_windDir", "u_scrollZoom",
       "u_curtain", "u_camDir", "u_rain", "u_dark", "u_evening", "u_hoverPos",
@@ -1887,6 +2424,18 @@ function LakesideMeadowComponent() {
     let propBuf: WebGLBuffer | null = null;
     let propVertCount = 0;
     let wheelPivot: [number, number, number] = [12.6, 4.2, -19.5];
+
+    let treeBarkVao: WebGLVertexArrayObject | null = null;
+    let treeBarkBuf: WebGLBuffer | null = null;
+    let treeBarkVertCount = 0;
+    let treeLeafVao: WebGLVertexArrayObject | null = null;
+    let treeLeafQuadBuf: WebGLBuffer | null = null;
+    let treeLeafInstPosBuf: WebGLBuffer | null = null;
+    let treeLeafInstMetaBuf: WebGLBuffer | null = null;
+    let treeLeafCount = 0;
+    const treeInfo = buildTreeGeometry(isMobileTier);
+    const treeBasePos = treeInfo.treeBase;
+    const treeCanopyCenter = treeInfo.canopyCenter;
 
     let grassVao: WebGLVertexArrayObject | null = null;
     let bladeGeoBuf: WebGLBuffer | null = null;
@@ -2132,6 +2681,52 @@ function LakesideMeadowComponent() {
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 12, 8);
+
+      treeBarkVertCount = treeInfo.barkData.length / 10;
+      treeBarkVao = gl.createVertexArray();
+      gl.bindVertexArray(treeBarkVao);
+      treeBarkBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, treeBarkBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, treeInfo.barkData, gl.STATIC_DRAW);
+      const barkStride = 10 * 4;
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, barkStride, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, barkStride, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, barkStride, 24);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, barkStride, 36);
+
+      treeLeafCount = treeInfo.leafCount;
+      treeLeafVao = gl.createVertexArray();
+      gl.bindVertexArray(treeLeafVao);
+      treeLeafQuadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, treeLeafQuadBuf);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array([
+          -0.5, 0.0, 0.5, 0.0, 0.5, 1.0,
+          -0.5, 0.0, 0.5, 1.0, -0.5, 1.0,
+        ]),
+        gl.STATIC_DRAW,
+      );
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+      treeLeafInstPosBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, treeLeafInstPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, treeInfo.leafInstPos, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(1, 1);
+
+      treeLeafInstMetaBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, treeLeafInstMetaBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, treeInfo.leafInstMeta, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(2, 1);
     }
 
     const raindrops = Array.from({ length: isMobileTier ? 85 : 130 }, () => ({
@@ -2450,8 +3045,81 @@ function LakesideMeadowComponent() {
     };
 
     let heldTuft: HeldTuft | null = null;
+    let heldTree: {
+      pointerId: number;
+      startX: number;
+      startY: number;
+      curX: number;
+      curY: number;
+      grabWorldPos: [number, number, number];
+      distFromCam: number;
+    } | null = null;
+    const treeSpringPos: [number, number, number] = [0, 0, 0];
+    const treeSpringVel: [number, number, number] = [0, 0, 0];
+    const treePullTarget: [number, number, number] = [0, 0, 0];
+    const treePullOrigin: [number, number, number] = [treeCanopyCenter[0], treeCanopyCenter[1], treeCanopyCenter[2]];
+
+    const raycastTree = (ndcX: number, ndcY: number): { hitPos: [number, number, number]; dist: number } | null => {
+      const pNear = unprojectPoint(ndcX, ndcY, -1, invProjView);
+      const pFar = unprojectPoint(ndcX, ndcY, 1, invProjView);
+      const dx = pFar[0] - pNear[0];
+      const dy = pFar[1] - pNear[1];
+      const dz = pFar[2] - pNear[2];
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const rdx = dx / len;
+      const rdy = dy / len;
+      const rdz = dz / len;
+
+      const testSphere = (cx: number, cy: number, cz: number, rad: number) => {
+        const ocx = pNear[0] - cx;
+        const ocy = pNear[1] - cy;
+        const ocz = pNear[2] - cz;
+        const b = ocx * rdx + ocy * rdy + ocz * rdz;
+        const c = ocx * ocx + ocy * ocy + ocz * ocz - rad * rad;
+        const disc = b * b - c;
+        if (disc < 0) return null;
+        const t = -b - Math.sqrt(disc);
+        if (t <= 0) return null;
+        return {
+          hitPos: [pNear[0] + rdx * t, pNear[1] + rdy * t, pNear[2] + rdz * t] as [number, number, number],
+          dist: t,
+        };
+      };
+
+      const canopyHit = testSphere(
+        treeCanopyCenter[0] + treeSpringPos[0] * 0.85,
+        treeCanopyCenter[1] + treeSpringPos[1] * 0.85,
+        treeCanopyCenter[2] + treeSpringPos[2] * 0.85,
+        14.8,
+      );
+      if (canopyHit) return canopyHit;
+      return testSphere(
+        treeBasePos[0] + treeSpringPos[0] * 0.35,
+        treeBasePos[1] + 7.2 + treeSpringPos[1] * 0.35,
+        treeBasePos[2] + treeSpringPos[2] * 0.35,
+        4.4,
+      );
+    };
+
     let dragYawState: { pointerId: number; startX: number; startYaw: number } | null = null;
     const flyingStrands: FlyingStrand[] = [];
+    type FallingTreeLeaf = {
+      x: number;
+      y: number;
+      z: number;
+      vx: number;
+      vy: number;
+      vz: number;
+      rot: number;
+      vRot: number;
+      phase: number;
+      size: number;
+      shade: number;
+      life: number;
+    };
+    const fallingLeaves: FallingTreeLeaf[] = [];
+    let leafShedBudget = 0;
+    let breezeShedBudget = 0;
 
     const onPointerDown = (e: Event) => {
       const pe = e as PointerEvent;
@@ -2465,6 +3133,24 @@ function LakesideMeadowComponent() {
       const ly = pe.clientY - rect.top;
       const ndcX = (lx / rect.width) * 2 - 1;
       const ndcY = 1 - (ly / rect.height) * 2;
+      const treeHit = raycastTree(ndcX, ndcY);
+      if (treeHit) {
+        heldTree = {
+          pointerId: pe.pointerId,
+          startX: pe.clientX,
+          startY: pe.clientY,
+          curX: pe.clientX,
+          curY: pe.clientY,
+          grabWorldPos: treeHit.hitPos,
+          distFromCam: treeHit.dist,
+        };
+        treePullOrigin[0] = treeHit.hitPos[0];
+        treePullOrigin[1] = treeHit.hitPos[1];
+        treePullOrigin[2] = treeHit.hitPos[2];
+        if (container.parentElement) container.parentElement.style.cursor = "grabbing";
+        document.body.style.cursor = "grabbing";
+        return;
+      }
       const hit = raycastHill(ndcX, ndcY);
       if (!hit) {
         dragYawState = {
@@ -2519,6 +3205,17 @@ function LakesideMeadowComponent() {
     };
 
     const releasePluckedTuft = () => {
+      if (heldTree) {
+        const pullLen = Math.hypot(treePullTarget[0], treePullTarget[1], treePullTarget[2]);
+        ambientAudio.stopTreeStretch(pullLen);
+        heldTree = null;
+        treePullTarget[0] = 0;
+        treePullTarget[1] = 0;
+        treePullTarget[2] = 0;
+        document.body.style.cursor = "";
+        const heroSection = container.parentElement;
+        if (heroSection) heroSection.style.cursor = "";
+      }
       if (dragYawState) {
         dragYawState = null;
         document.body.style.cursor = "";
@@ -2568,6 +3265,31 @@ function LakesideMeadowComponent() {
 
     const onPointerMove = (e: Event) => {
       const pe = e as PointerEvent;
+      if (heldTree && pe.pointerId === heldTree.pointerId) {
+        heldTree.curX = pe.clientX;
+        heldTree.curY = pe.clientY;
+        const dxPx = pe.clientX - heldTree.startX;
+        const dyPx = pe.clientY - heldTree.startY;
+        const vh = Math.max(320, window.innerHeight);
+        const worldScale = (heldTree.distFromCam * 2 * Math.tan(baseFovRadCached * 0.5)) / vh;
+        const rightX = Math.cos(camYaw);
+        const rightZ = Math.sin(camYaw);
+        let wx = rightX * dxPx * worldScale;
+        let wy = -dyPx * worldScale;
+        let wz = rightZ * dxPx * worldScale;
+        const maxPull = 10.4;
+        const pullLen = Math.hypot(wx, wy, wz);
+        if (pullLen > maxPull) {
+          const k = maxPull / pullLen;
+          wx *= k;
+          wy *= k;
+          wz *= k;
+        }
+        treePullTarget[0] = wx;
+        treePullTarget[1] = wy;
+        treePullTarget[2] = wz;
+        return;
+      }
       if (dragYawState && pe.pointerId === dragYawState.pointerId) {
         const dx = pe.clientX - dragYawState.startX;
         if (Math.abs(dx) > 2) autoRotateRef.current = false;
@@ -2580,6 +3302,17 @@ function LakesideMeadowComponent() {
       const targetEl = pe.target as HTMLElement | null;
       if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
       pushPointerSample(pe.clientX, pe.clientY);
+
+      if (!heldTuft && pe.pointerType === "mouse") {
+        const rect = glCanvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const ndcX = ((pe.clientX - rect.left) / rect.width) * 2 - 1;
+          const ndcY = 1 - ((pe.clientY - rect.top) / rect.height) * 2;
+          if (raycastTree(ndcX, ndcY) && container.parentElement) {
+            container.parentElement.style.cursor = "grab";
+          }
+        }
+      }
 
       if (heldTuft && pe.pointerId === heldTuft.pointerId) {
         const rect = glCanvas.getBoundingClientRect();
@@ -2960,6 +3693,98 @@ function LakesideMeadowComponent() {
       const moonDir: [number, number, number] = [moonX, moonY, moonZ];
       const starAxisDeg = (moonPhi * 180) / Math.PI;
 
+      // Elastic spring-damper physics for interactive tree
+      if (heldTree) {
+        const follow = Math.min(1, dt * 18.0);
+        for (let i = 0; i < 3; i++) {
+          const prev = treeSpringPos[i];
+          treeSpringPos[i] += (treePullTarget[i] - prev) * follow;
+          treeSpringVel[i] = (treeSpringPos[i] - prev) / Math.max(0.008, dt);
+        }
+        const curPullLen = Math.hypot(treeSpringPos[0], treeSpringPos[1], treeSpringPos[2]);
+        const curPullSpeed = Math.hypot(treeSpringVel[0], treeSpringVel[1], treeSpringVel[2]);
+        ambientAudio.updateTreeStretch(curPullLen / 10.4, curPullSpeed);
+      } else {
+        const stiffness = 72.0;
+        const damping = 6.2;
+        const gustWave = reduceMotion
+          ? 0
+          : 0.55 +
+            0.35 * Math.sin(t * 1.15) +
+            0.25 * Math.sin(t * 2.35 + 1.1) +
+            0.20 * Math.cos(t * 0.48 - 0.7);
+        const windPush = reduceMotion ? 0 : (windVal * 2.35 + rainVal * 1.05 + 0.18) * gustWave;
+        const windTargetX = curWindDirX * windPush;
+        const windTargetZ = curWindDirZ * windPush;
+        for (let i = 0; i < 3; i++) {
+          const target = i === 0 ? windTargetX : i === 2 ? windTargetZ : 0;
+          const acc = stiffness * (target - treeSpringPos[i]) - damping * treeSpringVel[i];
+          treeSpringVel[i] += acc * dt;
+          treeSpringPos[i] += treeSpringVel[i] * dt;
+          if (Math.abs(treeSpringPos[i] - target) < 0.0005 && Math.abs(treeSpringVel[i]) < 0.0005) {
+            treeSpringPos[i] = target;
+            treeSpringVel[i] = 0;
+          }
+        }
+      }
+
+      // Shed leaves proportionally to violent tree movement / spring recoil
+      const treeSpeed = Math.hypot(treeSpringVel[0], treeSpringVel[1], treeSpringVel[2]);
+      if (!reduceMotion && treeSpeed > 6.5) {
+        const intensity = Math.min(1.0, (treeSpeed - 6.5) / 28.0);
+        leafShedBudget += (0.4 + intensity * 2.2) * (dt * 60);
+        while (leafShedBudget >= 1 && fallingLeaves.length < 95) {
+          leafShedBudget -= 1;
+          const az = Math.random() * Math.PI * 2;
+          const r = 2.0 + Math.random() * 9.5;
+          const ly = (Math.random() - 0.35) * 11.0;
+          fallingLeaves.push({
+            x: treeCanopyCenter[0] + treeSpringPos[0] * 0.85 + Math.cos(az) * r,
+            y: treeCanopyCenter[1] + treeSpringPos[1] * 0.85 + ly,
+            z: treeCanopyCenter[2] + treeSpringPos[2] * 0.85 + Math.sin(az) * r,
+            vx: treeSpringVel[0] * (0.27 + Math.random() * 0.33) + (Math.random() - 0.5) * 6.3,
+            vy: treeSpringVel[1] * 0.24 + 1.2 + Math.random() * 3.6,
+            vz: treeSpringVel[2] * (0.27 + Math.random() * 0.33) + (Math.random() - 0.5) * 6.3,
+            rot: Math.random() * Math.PI * 2,
+            vRot: (Math.random() - 0.5) * 7.5,
+            phase: Math.random() * Math.PI * 2,
+            size: 0.28 + Math.random() * 0.18,
+            shade: Math.random(),
+            life: 1.0,
+          });
+        }
+      } else {
+        leafShedBudget = 0;
+      }
+
+      // Shed leaves gently during breeze / windy rain
+      const breezeStrength = Math.max(windVal, rainVal * 0.55);
+      if (!reduceMotion && breezeStrength > 0.25) {
+        breezeShedBudget += (breezeStrength - 0.25) * 0.14 * (dt * 60);
+        while (breezeShedBudget >= 1 && fallingLeaves.length < 95) {
+          breezeShedBudget -= 1;
+          const az = Math.random() * Math.PI * 2;
+          const r = 2.5 + Math.random() * 9.5;
+          const ly = (Math.random() - 0.3) * 10.5;
+          fallingLeaves.push({
+            x: treeCanopyCenter[0] + treeSpringPos[0] * 0.85 + Math.cos(az) * r,
+            y: treeCanopyCenter[1] + treeSpringPos[1] * 0.85 + ly,
+            z: treeCanopyCenter[2] + treeSpringPos[2] * 0.85 + Math.sin(az) * r,
+            vx: curWindDirX * (3.2 + Math.random() * 3.5) + (Math.random() - 0.5) * 1.8,
+            vy: 0.2 + Math.random() * 1.4,
+            vz: curWindDirZ * (3.2 + Math.random() * 3.5) + (Math.random() - 0.5) * 1.8,
+            rot: Math.random() * Math.PI * 2,
+            vRot: (Math.random() - 0.5) * 6.0,
+            phase: Math.random() * Math.PI * 2,
+            size: 0.28 + Math.random() * 0.18,
+            shade: Math.random(),
+            life: 1.0,
+          });
+        }
+      } else {
+        breezeShedBudget = 0;
+      }
+
       const useBloomPass = Boolean(
         enableBloom &&
         bloomExtractProg &&
@@ -3116,6 +3941,43 @@ function LakesideMeadowComponent() {
           gl.uniform3fv(propU.u_sunDir, sunDir);
           gl.uniform3fv(propU.u_moonDir, moonDir);
           gl.drawArrays(gl.TRIANGLES, 0, propVertCount);
+
+          if (treeBarkProg && treeBarkVao && treeBarkVertCount > 0) {
+            gl.useProgram(treeBarkProg);
+            gl.bindVertexArray(treeBarkVao);
+            gl.uniformMatrix4fv(treeBarkU.u_projView, false, projView);
+            gl.uniform1f(treeBarkU.u_grassPhase, reduceMotion ? 0 : grassPhase);
+            gl.uniform1f(treeBarkU.u_windAmp, windAmp);
+            gl.uniform2f(treeBarkU.u_windDir, curWindDirX, curWindDirZ);
+            gl.uniform3fv(treeBarkU.u_pullVec, treeSpringPos);
+            gl.uniform3fv(treeBarkU.u_pullOrigin, treePullOrigin);
+            gl.uniform3fv(treeBarkU.u_treeBase, treeBasePos);
+            gl.uniform1f(treeBarkU.u_dark, darkVal);
+            gl.uniform1f(treeBarkU.u_rain, rainVal);
+            gl.uniform1f(treeBarkU.u_evening, evening);
+            gl.uniform3fv(treeBarkU.u_sunDir, sunDir);
+            gl.uniform3fv(treeBarkU.u_moonDir, moonDir);
+            gl.drawArrays(gl.TRIANGLES, 0, treeBarkVertCount);
+          }
+
+          if (treeLeafProg && treeLeafVao && treeLeafCount > 0) {
+            gl.useProgram(treeLeafProg);
+            gl.bindVertexArray(treeLeafVao);
+            gl.uniformMatrix4fv(treeLeafU.u_projView, false, projView);
+            gl.uniform1f(treeLeafU.u_grassPhase, reduceMotion ? 0 : grassPhase);
+            gl.uniform1f(treeLeafU.u_windAmp, windAmp);
+            gl.uniform2f(treeLeafU.u_windDir, curWindDirX, curWindDirZ);
+            gl.uniform3fv(treeLeafU.u_pullVec, treeSpringPos);
+            gl.uniform3fv(treeLeafU.u_pullOrigin, treePullOrigin);
+            gl.uniform3fv(treeLeafU.u_treeBase, treeBasePos);
+            gl.uniform3fv(treeLeafU.u_canopyCenter, treeCanopyCenter);
+            gl.uniform1f(treeLeafU.u_dark, darkVal);
+            gl.uniform1f(treeLeafU.u_rain, rainVal);
+            gl.uniform1f(treeLeafU.u_evening, evening);
+            gl.uniform3fv(treeLeafU.u_sunDir, sunDir);
+            gl.uniform3fv(treeLeafU.u_moonDir, moonDir);
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, treeLeafCount);
+          }
         } else {
           gl.enable(gl.DEPTH_TEST);
           gl.depthFunc(gl.LESS);
@@ -3777,6 +4639,72 @@ function LakesideMeadowComponent() {
           }
         }
 
+        // Shedding tree leaves fluttering down in 3D
+        if (fallingLeaves.length > 0) {
+          const dampH = Math.pow(0.96, dt * 60);
+          const dampV = Math.pow(0.985, dt * 60);
+          for (let i = fallingLeaves.length - 1; i >= 0; i--) {
+            const fl = fallingLeaves[i];
+            fl.vy -= 4.2 * dt;
+            fl.vx = fl.vx * dampH + curWindDirX * (0.75 + windVal * 5.7) * dt;
+            fl.vz = fl.vz * dampH + curWindDirZ * (0.75 + windVal * 5.7) * dt;
+            fl.vy *= dampV;
+            fl.x += (fl.vx + Math.sin(t * 4.2 + fl.phase) * 2.1) * dt;
+            fl.y += fl.vy * dt;
+            fl.z += (fl.vz + Math.cos(t * 3.7 + fl.phase) * 2.1) * dt;
+            fl.rot += fl.vRot * dt;
+
+            const floorY = Math.max(LAKE_Y, hillHeight(fl.x, fl.z)) + 0.15;
+            if (fl.y <= floorY) {
+              fl.y = floorY;
+              fl.vx *= 0.7;
+              fl.vz *= 0.7;
+              fl.vy = 0;
+              fl.life -= dt * 1.6;
+            } else {
+              fl.life -= dt * 0.11;
+            }
+            if (fl.life <= 0) {
+              fallingLeaves.splice(i, 1);
+              continue;
+            }
+
+            const cw = projView[3] * fl.x + projView[7] * fl.y + projView[11] * fl.z + projView[15];
+            if (cw <= 0.5) continue;
+            const cx = (projView[0] * fl.x + projView[4] * fl.y + projView[8] * fl.z + projView[12]) / cw;
+            const cy = (projView[1] * fl.x + projView[5] * fl.y + projView[9] * fl.z + projView[13]) / cw;
+            if (cx < -1.1 || cx > 1.1 || cy < -1.1 || cy > 1.1) continue;
+
+            const sx = (cx * 0.5 + 0.5) * width;
+            const sy = (0.5 - cy * 0.5) * height;
+            const pxSize = Math.max(3.2, Math.min(13, (fl.size / cw) * height * 1.45));
+            const alpha = Math.min(0.95, fl.life * 1.25);
+
+            // Match grass/leaf time-of-day color
+            const dayR = 68 + fl.shade * 52 + evening * 68 - rainVal * 18;
+            const dayG = 128 + fl.shade * 58 - evening * 24 - rainVal * 26;
+            const dayB = 34 + fl.shade * 18 - evening * 8 + rainVal * 16;
+            const nightR = 22 + fl.shade * 14;
+            const nightG = 52 + fl.shade * 26;
+            const nightB = 34 + fl.shade * 16;
+            const lr = Math.round(dayR + (nightR - dayR) * darkVal);
+            const lg = Math.round(dayG + (nightG - dayG) * darkVal);
+            const lb = Math.round(dayB + (nightB - dayB) * darkVal);
+
+            ctx2d.save();
+            ctx2d.translate(sx, sy);
+            ctx2d.rotate(fl.rot);
+            ctx2d.scale(1, 0.55 + 0.45 * Math.cos(t * 3.8 + fl.phase));
+            ctx2d.fillStyle = `rgba(${lr}, ${lg}, ${lb}, ${alpha.toFixed(2)})`;
+            ctx2d.beginPath();
+            ctx2d.moveTo(0, -pxSize);
+            ctx2d.quadraticCurveTo(pxSize * 0.72, -pxSize * 0.1, 0, pxSize * 0.85);
+            ctx2d.quadraticCurveTo(-pxSize * 0.72, -pxSize * 0.1, 0, -pxSize);
+            ctx2d.fill();
+            ctx2d.restore();
+          }
+        }
+
         const GRAVITY = 1150;
         for (let i = flyingStrands.length - 1; i >= 0; i--) {
           const fs = flyingStrands[i];
@@ -3972,13 +4900,13 @@ function LakesideMeadowComponent() {
       document.body.style.cursor = "";
       disposeFbos();
       if (gl) {
-        [quadBuf, lightningBuf, terrainBuf, propBuf, bladeGeoBuf, grassInstPosBuf, grassInstMetaBuf, flowerGeoBuf, flowerInstPosBuf, flowerInstColBuf, lakeBuf].forEach((b) => {
+        [quadBuf, lightningBuf, terrainBuf, propBuf, treeBarkBuf, treeLeafQuadBuf, treeLeafInstPosBuf, treeLeafInstMetaBuf, bladeGeoBuf, grassInstPosBuf, grassInstMetaBuf, flowerGeoBuf, flowerInstPosBuf, flowerInstColBuf, lakeBuf].forEach((b) => {
           if (b) gl.deleteBuffer(b);
         });
-        [quadVao, lightningVao, terrainVao, propVao, grassVao, flowerVao, lakeVao].forEach((v) => {
+        [quadVao, lightningVao, terrainVao, propVao, treeBarkVao, treeLeafVao, grassVao, flowerVao, lakeVao].forEach((v) => {
           if (v) gl.deleteVertexArray(v);
         });
-        [skyProg, lightningProg, terrainProg, propProg, grassProg, flowerProg, lakeProg, bloomExtractProg, bloomBlurProg, compositeProg].forEach((p) => {
+        [skyProg, lightningProg, terrainProg, propProg, treeBarkProg, treeLeafProg, grassProg, flowerProg, lakeProg, bloomExtractProg, bloomBlurProg, compositeProg].forEach((p) => {
           if (p) gl.deleteProgram(p);
         });
       }

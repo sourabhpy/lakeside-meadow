@@ -20,6 +20,13 @@ class AmbientAudioEngine {
   private loadedTracks = new Set<TrackKey>();
   private loadingTracks = new Set<TrackKey>();
   private thunderNoiseBuffer: AudioBuffer | null = null;
+  private ropeStretchBuffer: AudioBuffer | null = null;
+  private ropeStretchLoading = false;
+  private treeStretchNodes: {
+    src: AudioBufferSourceNode;
+    gain: GainNode;
+    lastRatio: number;
+  } | null = null;
   private isPlaying = true;
   private isDark = true;
   private frozen = false;
@@ -195,9 +202,26 @@ class AmbientAudioEngine {
     };
     // Load the currently active track first so playback starts immediately, then preload the rest in parallel
     await step(primary);
-    await Promise.all(
-      keys.filter((k) => k !== primary).map((key) => step(key)),
-    );
+    await Promise.all([
+      ...keys.filter((k) => k !== primary).map((key) => step(key)),
+      this.ensureRopeStretchLoaded(),
+    ]);
+  }
+
+  private async ensureRopeStretchLoaded(): Promise<void> {
+    if (!this.ctx || this.ropeStretchBuffer || this.ropeStretchLoading) return;
+    this.ropeStretchLoading = true;
+    try {
+      const res = await fetch("/audio/rope-stretch.mp3");
+      if (!res.ok) return;
+      const arr = await res.arrayBuffer();
+      if (!this.ctx) return;
+      this.ropeStretchBuffer = await this.ctx.decodeAudioData(arr);
+    } catch {
+      // Ignore fetch/decode errors
+    } finally {
+      this.ropeStretchLoading = false;
+    }
   }
 
   public triggerThunder(intensity = 1) {
@@ -280,7 +304,7 @@ class AmbientAudioEngine {
     if (!this.ctx) return;
     const ctx = this.ctx;
     if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
+      void ctx.resume().catch(() => { });
     }
 
     const now = ctx.currentTime;
@@ -408,6 +432,83 @@ class AmbientAudioEngine {
     return this.isPlaying;
   }
 
+  public updateTreeStretch(stretchRatio: number, stretchSpeed: number) {
+    if (this.frozen || !this.isPlaying) {
+      this.stopTreeStretch(0);
+      return;
+    }
+    this.ensureContext();
+    if (!this.ctx) return;
+    if (this.ctx.state === "suspended") {
+      void this.ctx.resume();
+    }
+    if (!this.ropeStretchBuffer) {
+      void this.ensureRopeStretchLoaded();
+      return;
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const clampedRatio = Math.max(0, Math.min(1, stretchRatio));
+
+    if (!this.treeStretchNodes) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.ropeStretchBuffer;
+      src.loop = true;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+
+      src.connect(gain);
+      if (typeof ctx.createStereoPanner === "function") {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = 0.25;
+        gain.connect(panner);
+        panner.connect(ctx.destination);
+      } else {
+        gain.connect(ctx.destination);
+      }
+
+      src.start(now);
+
+      this.treeStretchNodes = {
+        src,
+        gain,
+        lastRatio: clampedRatio,
+      };
+    }
+
+    const nodes = this.treeStretchNodes;
+    nodes.lastRatio = clampedRatio;
+
+    const rate = 0.90 + clampedRatio * 0.30 + Math.min(0.18, stretchSpeed * 0.02);
+    nodes.src.playbackRate.setTargetAtTime(rate, now, 0.05);
+
+    const speedFactor = Math.min(1, stretchSpeed / 3.5);
+    const targetGain =
+      clampedRatio > 0.015 && stretchSpeed > 0.06
+        ? 0.28 * (0.35 + 0.65 * clampedRatio) * speedFactor
+        : 0.0001;
+    nodes.gain.gain.setTargetAtTime(targetGain, now, 0.045);
+  }
+
+  public stopTreeStretch(releaseSpeed = 0) {
+    void releaseSpeed;
+    const nodes = this.treeStretchNodes;
+    if (!nodes) return;
+    this.treeStretchNodes = null;
+
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    nodes.gain.gain.cancelScheduledValues(now);
+    nodes.gain.gain.setTargetAtTime(0.0001, now, 0.035);
+    try {
+      nodes.src.stop(now + 0.16);
+    } catch {
+      // Ignore already stopped
+    }
+  }
+
   public stop() {
     if (!this.ctx || !this.masterGain) return;
     this.isPlaying = false;
@@ -415,13 +516,15 @@ class AmbientAudioEngine {
   }
 
   public dispose() {
+    this.stopTreeStretch(0);
+    this.ropeStretchBuffer = null;
     this.loadedTracks.clear();
     this.loadingTracks.clear();
     this.trackGains = {};
     this.masterGain = null;
     this.thunderNoiseBuffer = null;
     if (this.ctx) {
-      this.ctx.close().catch(() => {});
+      this.ctx.close().catch(() => { });
       this.ctx = null;
     }
   }
