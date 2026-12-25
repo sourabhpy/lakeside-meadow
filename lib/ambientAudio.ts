@@ -169,9 +169,14 @@ class AmbientAudioEngine {
     };
   };
 
-  public async preloadAll(): Promise<void> {
+  public async preloadAll(onProgress?: (loaded: number, total: number) => void): Promise<void> {
     this.ensureContext();
-    if (!this.ctx) return;
+    const keys = Object.keys(TRACK_URLS) as TrackKey[];
+    const total = keys.length;
+    if (!this.ctx) {
+      onProgress?.(total, total);
+      return;
+    }
     const primary: TrackKey =
       this.weather === "rain"
         ? this.isDark
@@ -182,12 +187,16 @@ class AmbientAudioEngine {
           : this.isDark
             ? "crickets"
             : "birds";
+    let loaded = 0;
+    const step = async (key: TrackKey) => {
+      await this.ensureTrackLoaded(key);
+      loaded += 1;
+      onProgress?.(loaded, total);
+    };
     // Load the currently active track first so playback starts immediately, then preload the rest in parallel
-    await this.ensureTrackLoaded(primary);
+    await step(primary);
     await Promise.all(
-      (Object.keys(TRACK_URLS) as TrackKey[])
-        .filter((k) => k !== primary)
-        .map((key) => this.ensureTrackLoaded(key)),
+      keys.filter((k) => k !== primary).map((key) => step(key)),
     );
   }
 
@@ -203,15 +212,15 @@ class AmbientAudioEngine {
 
     // 3 distinct thunder characters: 0 = sharp close crack, 1 = rolling multi-echo, 2 = distant deep rumble
     const variant = Math.floor(Math.random() * 3);
-    const duration = variant === 0 ? 5.6 + Math.random() * 1.2 : variant === 1 ? 6.4 + Math.random() * 1.4 : 6.0 + Math.random() * 1.5;
+    const duration = variant === 0 ? 8.2 + Math.random() * 1.8 : variant === 1 ? 9.2 + Math.random() * 2.0 : 8.8 + Math.random() * 2.2;
 
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
     const startFreq =
       variant === 0 ? 1400 + Math.random() * 700 : variant === 1 ? 700 + Math.random() * 320 : 340 + Math.random() * 160;
-    const endFreq = 65 + Math.random() * 35;
+    const endFreq = 58 + Math.random() * 30;
     filter.frequency.setValueAtTime(startFreq, now);
-    filter.frequency.exponentialRampToValueAtTime(endFreq, now + duration * 0.72);
+    filter.frequency.exponentialRampToValueAtTime(endFreq, now + duration * 0.78);
     filter.Q.value = variant === 0 ? 1.15 : 0.7 + Math.random() * 0.35;
 
     const gain = ctx.createGain();
@@ -219,25 +228,28 @@ class AmbientAudioEngine {
     gain.gain.setValueAtTime(0.001, now);
 
     if (variant === 0) {
-      // Sharp close crack + heavy aftershock
+      // Sharp close crack + heavy aftershock & lingering growl
       gain.gain.linearRampToValueAtTime(peak, now + 0.025);
       gain.gain.exponentialRampToValueAtTime(peak * 0.32, now + 0.35);
       gain.gain.linearRampToValueAtTime(peak * 0.68, now + 0.62);
-      gain.gain.exponentialRampToValueAtTime(peak * 0.18, now + 2.4);
+      gain.gain.exponentialRampToValueAtTime(peak * 0.24, now + 2.8);
+      gain.gain.exponentialRampToValueAtTime(peak * 0.10, now + 4.8);
       gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
     } else if (variant === 1) {
       // Rolling staggered echoes across the sky
       gain.gain.linearRampToValueAtTime(peak * 0.85, now + 0.07);
       gain.gain.exponentialRampToValueAtTime(peak * 0.38, now + 0.45);
       gain.gain.linearRampToValueAtTime(peak * 0.72, now + 0.95);
-      gain.gain.exponentialRampToValueAtTime(peak * 0.28, now + 1.65);
-      gain.gain.linearRampToValueAtTime(peak * 0.45, now + 2.25);
+      gain.gain.exponentialRampToValueAtTime(peak * 0.32, now + 1.9);
+      gain.gain.linearRampToValueAtTime(peak * 0.48, now + 2.7);
+      gain.gain.exponentialRampToValueAtTime(peak * 0.16, now + 5.0);
       gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
     } else {
       // Distant deep sub-bass rumble
       gain.gain.linearRampToValueAtTime(peak * 0.75, now + 0.22);
-      gain.gain.exponentialRampToValueAtTime(peak * 0.52, now + 1.4);
-      gain.gain.linearRampToValueAtTime(peak * 0.62, now + 2.1);
+      gain.gain.exponentialRampToValueAtTime(peak * 0.55, now + 1.6);
+      gain.gain.linearRampToValueAtTime(peak * 0.64, now + 2.6);
+      gain.gain.exponentialRampToValueAtTime(peak * 0.22, now + 5.2);
       gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
     }
 

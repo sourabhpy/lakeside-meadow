@@ -303,6 +303,27 @@ void main() {
   gl_Position = vec4(a_pos, 0.999, 1.0);
 }`;
 
+const LIGHTNING_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in float a_alpha;
+out float v_alpha;
+void main() {
+  v_alpha = a_alpha;
+  gl_Position = vec4(a_pos, 0.999, 1.0);
+}`;
+
+const LIGHTNING_FRAG = `#version 300 es
+precision highp float;
+in float v_alpha;
+out vec4 outColor;
+uniform vec3 u_color;
+uniform float u_intensity;
+void main() {
+  float a = clamp(v_alpha * u_intensity, 0.0, 1.0);
+  outColor = vec4(u_color * a, a);
+}`;
+
 const SKY_FRAG = `#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -340,7 +361,7 @@ float fbm(vec2 p) {
   float v = 0.0;
   float a = 0.5;
   mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 3; i++) {
     v += a * noise(p);
     p = rot * p * 2.04 + vec2(17.3, 9.2);
     a *= 0.5;
@@ -428,7 +449,7 @@ void main() {
     if (h1 > 0.84) {
       vec2 offset = vec2(hash(cell + 13.7), hash(cell + 29.3)) - 0.5;
       float d = length(local - offset * 0.55);
-      float size = 0.045 + 0.045 * hash(cell + 7.1);
+      float size = 0.045 + 0.0225 * hash(cell + 7.1);
       float starDot = smoothstep(size, size * 0.15, d);
       float twinkle = 0.25 + 0.75 * (0.5 + 0.5 * sin(u_time * (1.2 + h1 * 2.4) + h1 * 40.0));
       float horizonFade = smoothstep(-0.02, 0.16, rayDir.y);
@@ -551,44 +572,54 @@ void main() {
   float az = atan(rayDir.x, -rayDir.z);
   float elev = rayDir.y;
   float lakeSideBlend = 0.5 - 0.5 * cos(az);
-  // Farther mountain silhouettes — shorter, sharper triangular peaks without white edge gradient
+  // Farther mountain silhouettes — organic mix of gentle curves & subtle peaks
   float az01 = az * 0.15915494309 + 0.5;
-  float triFar1 = 1.0 - abs(fract(az01 * 14.0 + 0.15) * 2.0 - 1.0);
-  float triFar2 = 1.0 - abs(fract(az01 * 29.0 - 0.35) * 2.0 - 1.0);
+  float rawTri1 = 1.0 - abs(fract(az01 * 11.0 + 0.15) * 2.0 - 1.0);
+  float rawTri2 = 1.0 - abs(fract(az01 * 23.0 - 0.35) * 2.0 - 1.0);
+  float smoothTri1 = rawTri1 * rawTri1 * (3.0 - 2.0 * rawTri1);
+  float smoothTri2 = rawTri2 * rawTri2 * (3.0 - 2.0 * rawTri2);
+  // Random-looking regional curve factor (seamless around 360°)
+  float roundMask = smoothstep(0.28, 0.76, noise(vec2(cos(az) * 3.4 + 1.7, sin(az) * 3.4 - 0.9)));
+  float organicNoise = (fbm(vec2(cos(az) * 2.8 + 4.3, sin(az) * 2.8 + 2.1)) - 0.5) * 0.026;
+  float triFar1 = mix(rawTri1, smoothTri1, 0.45 + 0.55 * roundMask);
+  float triFar2 = mix(rawTri2, smoothTri2, 0.55 + 0.45 * roundMask);
   float lakePeaksFar =
-    triFar1 * 0.032 +
-    triFar2 * 0.016 +
+    triFar1 * 0.030 +
+    triFar2 * 0.014 +
+    organicNoise +
     0.018;
   float rightRiseFar = smoothstep(0.15, 0.75, sin(az)) * (0.014 + 0.006 * triFar2);
-  float leftRiseFar = smoothstep(0.05, 0.85, -sin(az)) * (0.034 + 0.012 * triFar1);
-  float meadowMtnFar = -0.112 + triFar1 * 0.014 + triFar2 * 0.007 + rightRiseFar + leftRiseFar;
+  float leftRiseFar = smoothstep(0.05, 0.85, -sin(az)) * (0.032 + 0.010 * triFar1);
+  float meadowMtnFar = -0.112 + triFar1 * 0.014 + triFar2 * 0.006 + organicNoise * 0.65 + rightRiseFar + leftRiseFar;
   float mtnFar = mix(meadowMtnFar, -0.062 + lakePeaksFar, lakeSideBlend);
   if (elev < mtnFar) {
     vec3 mtnFarDay = mix(vec3(0.68, 0.73, 0.68), vec3(0.16, 0.12, 0.15), u_evening * 0.90);
     vec3 lakeMtnFarDay = mix(vec3(0.48, 0.57, 0.66), vec3(0.28, 0.20, 0.28), u_evening * 0.85);
     mtnFarDay = mix(mtnFarDay, lakeMtnFarDay, lakeSideBlend);
     mtnFarDay = mix(mtnFarDay, vec3(0.28, 0.33, 0.38), u_rain * 0.90);
-    vec3 mtnFarNight = mix(vec3(0.042, 0.072, 0.110), vec3(0.018, 0.026, 0.042), u_rain * 0.88);
-    float hazeAmt = 0.54 * (1.0 - u_rain * 0.45) * (1.0 - u_evening * 0.50);
-    vec3 mtnCol = mix(mix(mtnFarDay, mtnFarNight, u_dark), horCol, hazeAmt);
-    float mtnMask = smoothstep(mtnFar, mtnFar - 0.0004, elev);
+    vec3 mtnFarNight = vec3(0.018, 0.026, 0.042);
+    float hazeAmt = 0.54 * (1.0 - max(u_rain, u_dark) * 0.45) * (1.0 - u_evening * 0.50);
+    vec3 mtnHazeCol = mix(horCol, vec3(0.055, 0.082, 0.125), u_dark * 0.72);
+    vec3 mtnCol = mix(mix(mtnFarDay, mtnFarNight, u_dark), mtnHazeCol, hazeAmt);
+    float mtnMask = smoothstep(mtnFar, mtnFar - 0.0014, elev);
     col = mix(col, mtnCol, mtnMask);
     skyAlpha = max(skyAlpha, mtnMask);
   }
 
   float rightRiseMid = smoothstep(0.25, 0.85, sin(az)) * 0.026;
-  float leftRiseMid = smoothstep(0.10, 0.90, -sin(az)) * (0.056 + 0.012 * sin(az * 5.0 - 0.3));
-  float meadowMtnMid = -0.072 + cos(az * 3.0 - 0.6) * 0.016 + sin(az * 6.0 + 0.9) * 0.008 + rightRiseMid + leftRiseMid;
+  float leftRiseMid = smoothstep(0.10, 0.90, -sin(az)) * (0.054 + 0.012 * sin(az * 5.0 - 0.3));
+  float meadowMtnMid = -0.072 + cos(az * 3.0 - 0.6) * 0.016 + sin(az * 6.0 + 0.9) * 0.007 + organicNoise * 0.5 + rightRiseMid + leftRiseMid;
   float mtnMid = mix(meadowMtnMid, -0.25, smoothstep(0.25, 0.68, lakeSideBlend));
   if (elev < mtnMid) {
     vec3 mtnMidDay = mix(vec3(0.72, 0.76, 0.64), vec3(0.18, 0.13, 0.16), u_evening * 0.90);
     vec3 lakeMtnMidDay = mix(vec3(0.28, 0.39, 0.44), vec3(0.18, 0.12, 0.18), u_evening * 0.88);
     mtnMidDay = mix(mtnMidDay, lakeMtnMidDay, lakeSideBlend);
     mtnMidDay = mix(mtnMidDay, vec3(0.32, 0.37, 0.42), u_rain * 0.88);
-    vec3 mtnMidNight = mix(vec3(0.045, 0.08, 0.115), vec3(0.018, 0.028, 0.042), u_rain * 0.85);
-    float hazeAmt = 0.40 * (1.0 - u_rain * 0.55) * (1.0 - u_evening * 0.60);
-    vec3 mtnCol = mix(mix(mtnMidDay, mtnMidNight, u_dark), horCol, hazeAmt);
-    float mtnMask = smoothstep(mtnMid, mtnMid - 0.0004, elev);
+    vec3 mtnMidNight = vec3(0.018, 0.028, 0.042);
+    float hazeAmt = 0.40 * (1.0 - max(u_rain, u_dark) * 0.55) * (1.0 - u_evening * 0.60);
+    vec3 mtnHazeCol = mix(horCol, vec3(0.055, 0.082, 0.125), u_dark * 0.72);
+    vec3 mtnCol = mix(mix(mtnMidDay, mtnMidNight, u_dark), mtnHazeCol, hazeAmt);
+    float mtnMask = smoothstep(mtnMid, mtnMid - 0.0014, elev);
     col = mix(col, mtnCol, mtnMask);
     skyAlpha = max(skyAlpha, mtnMask);
   }
@@ -600,7 +631,7 @@ void main() {
     vec2 g1 = vec2(rUv.x - rUv.y * slant, rUv.y) * vec2(320.0, 24.0);
     float col1 = floor(g1.x);
     float h1 = hash(vec2(col1, 13.7));
-    float speed1 = 0.45 + h1 * 0.25;
+    float speed1 = (0.45 + h1 * 0.25) * 5.0;
     float yCell = floor(g1.y + u_time * speed1 + h1 * 17.0);
     float y1 = fract(g1.y + u_time * speed1 + h1 * 17.0);
     float x1 = abs(fract(g1.x) - 0.5);
@@ -741,6 +772,7 @@ uniform float u_curtain;
 uniform vec2 u_camDir;
 uniform vec4 u_hoverPos;   // x = wx, y = wz, z = velX, w = velZ
 uniform float u_hoverStr;  // 0..1 persistent hover strength
+uniform float u_trailActive;
 uniform vec4 u_trail[16];  // xy = world (x, z), z = dirX, w = dirZ
 uniform float u_trailStr[16]; // 0..1 slowly decaying trail strength
 
@@ -807,13 +839,15 @@ void main() {
     if (d < 6.8) glow = max(glow, (1.0 - d / 6.8) * u_hoverStr);
   }
 
-  for (int i = 0; i < 16; i++) {
-    float s = u_trailStr[i];
-    if (s > 0.01) {
-      vec4 tp = u_trail[i];
-      pushXZ += computeDirectionalPush(posXZ, tp.xy, tp.zw, s * 0.95, 5.8);
-      float d = length(posXZ - tp.xy);
-      if (d < 5.8) glow = max(glow, (1.0 - d / 5.8) * s);
+  if (u_trailActive > 0.5) {
+    for (int i = 0; i < 16; i++) {
+      float s = u_trailStr[i];
+      if (s > 0.01) {
+        vec4 tp = u_trail[i];
+        pushXZ += computeDirectionalPush(posXZ, tp.xy, tp.zw, s * 0.95, 5.8);
+        float d = length(posXZ - tp.xy);
+        if (d < 5.8) glow = max(glow, (1.0 - d / 5.8) * s);
+      }
     }
   }
   // Intense, turbulent per-strand air-pressure variation so cursor feels like a wild wind gust
@@ -957,6 +991,7 @@ uniform float u_curtain;
 uniform vec2 u_camDir;
 uniform vec4 u_hoverPos;
 uniform float u_hoverStr;
+uniform float u_trailActive;
 uniform vec4 u_trail[16];
 uniform float u_trailStr[16];
 
@@ -1004,13 +1039,15 @@ void main() {
     if (d < 6.8) glow = max(glow, (1.0 - d / 6.8) * u_hoverStr);
   }
 
-  for (int i = 0; i < 16; i++) {
-    float s = u_trailStr[i];
-    if (s > 0.01) {
-      vec4 tp = u_trail[i];
-      pushXZ += computeDirectionalPush(posXZ, tp.xy, tp.zw, s * 0.95, 5.8);
-      float d = length(posXZ - tp.xy);
-      if (d < 5.8) glow = max(glow, (1.0 - d / 5.8) * s);
+  if (u_trailActive > 0.5) {
+    for (int i = 0; i < 16; i++) {
+      float s = u_trailStr[i];
+      if (s > 0.01) {
+        vec4 tp = u_trail[i];
+        pushXZ += computeDirectionalPush(posXZ, tp.xy, tp.zw, s * 0.95, 5.8);
+        float d = length(posXZ - tp.xy);
+        if (d < 5.8) glow = max(glow, (1.0 - d / 5.8) * s);
+      }
     }
   }
   float jitter1 = sin(u_grassPhase * 4.6 + phase * 3.7 + wx * 0.73 - wz * 0.51);
@@ -1163,12 +1200,6 @@ float waveHeight(vec2 xz) {
   h += wNoise(xz * 0.43 + vec2(-w.y, w.x) * u_time * 0.65) * 0.28;
   h += wNoise(xz * 0.95 - w * u_time * 1.40) * 0.18;
   h += wNoise(xz * 2.10 + vec2(w.y, -w.x) * u_time * 1.80) * 0.09;
-  if (u_rain > 0.02) {
-    vec2 rp = fract(xz * 0.45) - 0.5;
-    float d = length(rp);
-    float ring = sin(d * 34.0 - u_time * 12.0 + wHash(floor(xz * 0.45)) * 6.28);
-    h += ring * exp(-d * 6.0) * 0.12 * u_rain;
-  }
   return h * (0.28 + u_windAmp * 0.85 + u_rain * 0.35);
 }
 
@@ -1183,7 +1214,14 @@ void main() {
   float hR = waveHeight(xz + vec2(eps, 0.0));
   float hD = waveHeight(xz - vec2(0.0, eps));
   float hU = waveHeight(xz + vec2(0.0, eps));
-  vec3 N = normalize(vec3((hL - hR) * 0.85, 1.0, (hD - hU) * 0.85));
+  vec2 rainGrad = vec2(0.0);
+  if (u_rain > 0.02) {
+    vec2 rp = fract(xz * 0.45) - 0.5;
+    float d = length(rp);
+    float ringSlope = cos(d * 34.0 - u_time * 12.0 + wHash(floor(xz * 0.45)) * 6.28) * exp(-d * 5.5);
+    rainGrad = (rp / max(d, 0.04)) * ringSlope * 0.24 * u_rain;
+  }
+  vec3 N = normalize(vec3((hL - hR) * 0.85 + rainGrad.x, 1.0, (hD - hU) * 0.85 + rainGrad.y));
 
   vec3 viewDir = normalize(v_worldPos - u_camPos);
   vec3 R = reflect(viewDir, N);
@@ -1223,7 +1261,9 @@ void main() {
 
   // Reflected alpine mountain silhouette behind the lake
   float az = 0.5 - atan(R.x, max(0.001, R.z)) * 0.38;
-  float rMtnH = 0.06 + abs(sin(az * 7.8 + 0.9)) * 0.11 + abs(cos(az * 13.4 - 0.5)) * 0.06;
+  float rWave1 = 0.5 + 0.5 * sin(az * 7.8 + 0.9);
+  float rWave2 = 0.5 + 0.5 * cos(az * 13.4 - 0.5);
+  float rMtnH = 0.06 + rWave1 * 0.095 + rWave2 * 0.05;
   if (R.y < rMtnH) {
     vec3 rMtnDay = mix(vec3(0.24, 0.32, 0.40), vec3(0.18, 0.12, 0.18), u_evening * 0.85);
     vec3 rMtnNight = vec3(0.03, 0.055, 0.09);
@@ -1684,6 +1724,15 @@ function LakesideMeadowComponent() {
   }, [timeOpen]);
 
   const [soundOn, setSoundOn] = useState(true);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [isSceneReady, setIsSceneReady] = useState(false);
+  const [loaderMounted, setLoaderMounted] = useState(true);
+
+  useEffect(() => {
+    if (!isSceneReady) return;
+    const t = window.setTimeout(() => setLoaderMounted(false), 750);
+    return () => window.clearTimeout(t);
+  }, [isSceneReady]);
 
   const handleWeatherChange = useCallback((next: WeatherMode) => {
     setWeather(next);
@@ -1752,6 +1801,7 @@ function LakesideMeadowComponent() {
     if (!ctx2d) return;
 
     const skyProg = gl ? createProgram(gl, QUAD_VERT, SKY_FRAG) : null;
+    const lightningProg = gl ? createProgram(gl, LIGHTNING_VERT, LIGHTNING_FRAG) : null;
     const terrainProg = gl ? createProgram(gl, TERRAIN_VERT, TERRAIN_FRAG) : null;
     const propProg = gl ? createProgram(gl, PROP_VERT, PROP_FRAG) : null;
     const grassProg = gl ? createProgram(gl, GRASS_VERT, GRASS_FRAG) : null;
@@ -1767,16 +1817,68 @@ function LakesideMeadowComponent() {
     );
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    // 1.5x denser full-hillside grass coverage for large screens + lake-side grassy slope
-    const fgCurtainRingCount = 10000;
-    const mainMeadowCount = 260000;
-    const crestBladeCount = 185000;
+    const isCoarsePointer = window.matchMedia("(pointer: coarse)").matches;
+    const isSmallViewport = (container.clientWidth || window.innerWidth) < 768;
+    const lowCpu = (navigator.hardwareConcurrency || 8) <= 4;
+    const isMobileTier = isCoarsePointer || isSmallViewport || lowCpu;
+    const enableBloom = !isMobileTier;
+
+    // Mobile: +100% density in all quarters (90k -> 180k)
+    // Desktop: Q1 +50% density, Q2/Q3/Q4 -20% density (364k * 0.975 = 354,900)
+    const fgCurtainRingCount = isMobileTier ? 6000 : 7800;
+    const mainMeadowCount = isMobileTier ? 104000 : 202800;
+    const crestBladeCount = isMobileTier ? 70000 : 144300;
     const bladeCount = fgCurtainRingCount + mainMeadowCount + crestBladeCount;
-    const flowerCount = 3200;
+    const flowerCount = isMobileTier ? 2000 : 2560;
     const rand = createRng(20261212);
+
+    const getUniforms = (prog: WebGLProgram | null, names: string[]) => {
+      const map: Record<string, WebGLUniformLocation | null> = {};
+      if (!gl || !prog) return map;
+      for (const name of names) {
+        map[name] = gl.getUniformLocation(prog, name);
+      }
+      return map;
+    };
+
+    const skyU = getUniforms(skyProg, [
+      "u_cloudOffset", "u_time", "u_dark", "u_rain", "u_evening", "u_lightning",
+      "u_scrollZoom", "u_curtain", "u_starAngle", "u_sunDir", "u_moonDir",
+      "u_invProjView", "u_res",
+    ]);
+    const terrainU = getUniforms(terrainProg, [
+      "u_projView", "u_dark", "u_rain", "u_evening", "u_curtain",
+    ]);
+    const propU = getUniforms(propProg, [
+      "u_projView", "u_wheelAngle", "u_wheelPivot", "u_dark", "u_rain",
+      "u_evening", "u_sunDir", "u_moonDir",
+    ]);
+    const grassU = getUniforms(grassProg, [
+      "u_projView", "u_grassPhase", "u_windAmp", "u_windDir", "u_scrollZoom",
+      "u_curtain", "u_camDir", "u_rain", "u_dark", "u_evening", "u_hoverPos",
+      "u_hoverStr", "u_trailActive", "u_trail", "u_trailStr",
+    ]);
+    const flowerU = getUniforms(flowerProg, [
+      "u_projView", "u_grassPhase", "u_windAmp", "u_windDir", "u_curtain",
+      "u_rain", "u_dark", "u_evening", "u_hoverPos", "u_hoverStr",
+      "u_trailActive", "u_trail", "u_trailStr",
+    ]);
+    const lakeU = getUniforms(lakeProg, [
+      "u_projView", "u_time", "u_dark", "u_rain", "u_evening", "u_lightning",
+      "u_windAmp", "u_windDir", "u_cloudOffset", "u_camPos", "u_sunDir", "u_moonDir",
+    ]);
+    const bloomExtractU = getUniforms(bloomExtractProg, ["u_tex"]);
+    const bloomBlurU = getUniforms(bloomBlurProg, ["u_tex", "u_dir"]);
+    const compositeU = getUniforms(compositeProg, [
+      "u_scene", "u_bloom", "u_bloomStrength", "u_texelSize",
+      "u_scrollZoom", "u_curtain",
+    ]);
+    const lightningU = getUniforms(lightningProg, ["u_color", "u_intensity"]);
 
     let quadVao: WebGLVertexArrayObject | null = null;
     let quadBuf: WebGLBuffer | null = null;
+    let lightningVao: WebGLVertexArrayObject | null = null;
+    let lightningBuf: WebGLBuffer | null = null;
     let terrainVao: WebGLVertexArrayObject | null = null;
     let terrainBuf: WebGLBuffer | null = null;
     let terrainVertCount = 0;
@@ -1790,7 +1892,7 @@ function LakesideMeadowComponent() {
     let bladeGeoBuf: WebGLBuffer | null = null;
     let grassInstPosBuf: WebGLBuffer | null = null;
     let grassInstMetaBuf: WebGLBuffer | null = null;
-    const grassSegments = 5;
+    const grassSegments = 3;
 
     let flowerVao: WebGLVertexArrayObject | null = null;
     let flowerGeoBuf: WebGLBuffer | null = null;
@@ -1861,7 +1963,19 @@ function LakesideMeadowComponent() {
       const instPos = new Float32Array(bladeCount * 4);
       const instMeta = new Float32Array(bladeCount * 4);
       for (let i = 0; i < bladeCount; i++) {
-        let ang = rand() * Math.PI * 2;
+        let ang: number;
+        if (isMobileTier) {
+          ang = rand() * Math.PI * 2;
+        } else {
+          // Smooth gradient from 1.50x density in Q1 (ang=0) to 0.80x in Q2-Q4 (no visible seam)
+          let w = 1.0;
+          do {
+            ang = rand() * Math.PI * 2;
+            const tQ1 = Math.max(0, Math.min(1, (Math.cos(ang) - 0.15) / 0.73));
+            const smoothQ1 = tQ1 * tQ1 * (3 - 2 * tQ1);
+            w = (0.8 + 0.7 * smoothQ1) / 1.5;
+          } while (rand() > w);
+        }
         let r: number;
         let wx: number;
         let wz: number;
@@ -2009,15 +2123,24 @@ function LakesideMeadowComponent() {
       gl.bufferData(gl.ARRAY_BUFFER, lakeVerts, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+      lightningVao = gl.createVertexArray();
+      gl.bindVertexArray(lightningVao);
+      lightningBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, lightningBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 12, 8);
     }
 
-    const raindrops = Array.from({ length: 140 }, () => ({
+    const raindrops = Array.from({ length: isMobileTier ? 85 : 130 }, () => ({
       x: rand(),
       y: rand(),
       len: 12 + rand() * 16,
       speed: 1.15 + rand() * 0.65,
     }));
-    const midRaindrops = Array.from({ length: 420 }, () => ({
+    const midRaindrops = Array.from({ length: isMobileTier ? 150 : 260 }, () => ({
       x: rand(),
       y: rand(),
       len: 6 + rand() * 8,
@@ -2054,6 +2177,7 @@ function LakesideMeadowComponent() {
       landProgress: number;
       takeoffProgress: number;
       timer: number;
+      airTime: number;
       steerTimer: number;
     };
 
@@ -2064,7 +2188,7 @@ function LakesideMeadowComponent() {
       return {
         // World azimuth in first 3 quadrants [-135°, +135°] (excluded from 180° lake quadrant)
         x: (rand() * 2 - 1) * 2.25,
-        y: 0.48 + rand() * 0.18,
+        y: 0.55 + rand() * 0.13,
         heading: h,
         targetHeading: h,
         pitch: (rand() - 0.5) * 0.3,
@@ -2083,6 +2207,7 @@ function LakesideMeadowComponent() {
         landProgress: 0,
         takeoffProgress: 1,
         timer: 2.0 + rand() * 3.5,
+        airTime: 0,
         steerTimer: 0.3 + rand() * 0.7,
       };
     });
@@ -2197,11 +2322,13 @@ function LakesideMeadowComponent() {
       const [wx, wz] = hit;
       const now = performance.now();
       const dt = Math.max(16, now - lastPtr.time);
+      const velScale = isMobileTier ? 16 : 12;
+      const velCap = isMobileTier ? 2.1 : 1.6;
       const vx = lastPtr.active
-        ? Math.max(-1.6, Math.min(1.6, ((wx - lastPtr.wx) / dt) * 12))
+        ? Math.max(-velCap, Math.min(velCap, ((wx - lastPtr.wx) / dt) * velScale))
         : 0;
       const vz = lastPtr.active
-        ? Math.max(-1.6, Math.min(1.6, ((wz - lastPtr.wz) / dt) * 12))
+        ? Math.max(-velCap, Math.min(velCap, ((wz - lastPtr.wz) / dt) * velScale))
         : 0;
 
       // Update persistent hover target with deadzone so minute jitters don't twitch the grass
@@ -2211,21 +2338,26 @@ function LakesideMeadowComponent() {
       }
       hover.targetWx = wx;
       hover.targetWz = wz;
-      hover.targetStrength = 1.0;
-      hover.targetVelX = hover.targetVelX * 0.82 + vx * 0.18;
-      hover.targetVelZ = hover.targetVelZ * 0.82 + vz * 0.18;
+      hover.targetStrength = isMobileTier ? 1.85 : 1.0;
+      if (isMobileTier) {
+        hover.strength = Math.max(hover.strength, 1.35);
+      }
+      const velBlend = isMobileTier ? 0.55 : 0.18;
+      hover.targetVelX = hover.targetVelX * (1 - velBlend) + vx * velBlend;
+      hover.targetVelZ = hover.targetVelZ * (1 - velBlend) + vz * velBlend;
 
-      // Drop a new trail sample every ~1.2m of cursor travel; trailTarget eases strength in slowly
+      // Drop a new trail sample every ~1.2m of cursor travel (0.7m on mobile); trailTarget eases strength in
+      const trailStep = isMobileTier ? 0.7 : 1.2;
       const distSinceTrail = lastPtr.active
         ? Math.hypot(wx - lastPtr.lastTrailWx, wz - lastPtr.lastTrailWz)
         : 999;
-      if (distSinceTrail > 1.2) {
+      if (distSinceTrail > trailStep) {
         trail[trailIdx * 4] = wx;
         trail[trailIdx * 4 + 1] = wz;
-        trail[trailIdx * 4 + 2] = hover.velX;
-        trail[trailIdx * 4 + 3] = hover.velZ;
-        trailStr[trailIdx] = 0.08;
-        trailTarget[trailIdx] = 1.0;
+        trail[trailIdx * 4 + 2] = isMobileTier ? hover.targetVelX : hover.velX;
+        trail[trailIdx * 4 + 3] = isMobileTier ? hover.targetVelZ : hover.velZ;
+        trailStr[trailIdx] = isMobileTier ? 0.85 : 0.08;
+        trailTarget[trailIdx] = isMobileTier ? 1.6 : 1.0;
         trailIdx = (trailIdx + 1) % 16;
         lastPtr.lastTrailWx = wx;
         lastPtr.lastTrailWz = wz;
@@ -2240,8 +2372,8 @@ function LakesideMeadowComponent() {
         wz,
         active: true,
         time: now,
-        lastTrailWx: distSinceTrail > 1.2 ? wx : lastPtr.lastTrailWx,
-        lastTrailWz: distSinceTrail > 1.2 ? wz : lastPtr.lastTrailWz,
+        lastTrailWx: distSinceTrail > trailStep ? wx : lastPtr.lastTrailWx,
+        lastTrailWz: distSinceTrail > trailStep ? wz : lastPtr.lastTrailWz,
       };
     };
 
@@ -2344,6 +2476,9 @@ function LakesideMeadowComponent() {
         return;
       }
       const [wx, wz] = hit;
+      if (pe.pointerType !== "mouse") {
+        pushPointerSample(pe.clientX, pe.clientY);
+      }
 
       // Match screen-space size of 3D grass blades right at (wx, wz)
       const projectScreenY = (px: number, py: number, pz: number): number => {
@@ -2437,7 +2572,8 @@ function LakesideMeadowComponent() {
         const dx = pe.clientX - dragYawState.startX;
         if (Math.abs(dx) > 2) autoRotateRef.current = false;
         const vw = Math.max(320, window.innerWidth);
-        const nextYaw = dragYawState.startYaw - (dx / vw) * Math.PI * 1.35;
+        const yawRange = isMobileTier ? Math.PI * 2.5 : Math.PI * 1.35;
+        const nextYaw = dragYawState.startYaw - (dx / vw) * yawRange;
         targetYawRef.current = nextYaw;
         return;
       }
@@ -2513,11 +2649,16 @@ function LakesideMeadowComponent() {
       bloomTargetB = null;
     };
 
+    let dprCap = isMobileTier ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const minDprCap = isMobileTier ? 0.75 : 1.0;
+    let slowFrames = 0;
+    let cachedRainFogGrad: CanvasGradient | null = null;
+
     const resize = () => {
       const cw = container.clientWidth;
       const ch = container.clientHeight;
       if (cw === 0 || ch === 0) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
       width = cw;
       height = ch;
 
@@ -2528,11 +2669,13 @@ function LakesideMeadowComponent() {
         glCanvas.height = glH;
 
         disposeFbos();
-        sceneTarget = createFboTexture(gl, glW, glH, true);
-        bloomW = Math.max(2, Math.floor(glW * 0.25));
-        bloomH = Math.max(2, Math.floor(glH * 0.25));
-        bloomTargetA = createFboTexture(gl, bloomW, bloomH, false);
-        bloomTargetB = createFboTexture(gl, bloomW, bloomH, false);
+        if (enableBloom) {
+          sceneTarget = createFboTexture(gl, glW, glH, true);
+          bloomW = Math.max(2, Math.floor(glW * 0.25));
+          bloomH = Math.max(2, Math.floor(glH * 0.25));
+          bloomTargetA = createFboTexture(gl, bloomW, bloomH, false);
+          bloomTargetB = createFboTexture(gl, bloomW, bloomH, false);
+        }
 
         // Camera lifted 20m above valley floor, looking slightly upward (NOT facing downwards)
         aspectCached = cw / Math.max(1, ch);
@@ -2547,6 +2690,11 @@ function LakesideMeadowComponent() {
       overlayCanvas.width = Math.floor(cw * dpr);
       overlayCanvas.height = Math.floor(ch * dpr);
       ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const fg = ctx2d.createLinearGradient(0, ch * 0.08, 0, ch);
+      fg.addColorStop(0, "rgba(14, 22, 34, 0.14)");
+      fg.addColorStop(0.55, "rgba(22, 34, 50, 0.38)");
+      fg.addColorStop(1, "rgba(18, 28, 42, 0.54)");
+      cachedRainFogGrad = fg;
     };
 
     let darkVal = isDarkRef.current ? 1 : 0;
@@ -2559,8 +2707,15 @@ function LakesideMeadowComponent() {
     let curWindDirX = windDirRef.current[0];
     let curWindDirZ = windDirRef.current[1];
     let lightningFlash = 0;
+    let lightningPeak = 1.0;
+    let lightningDecayRate = 7.5;
+    let lightningFlashesLeft = 0;
+    let lightningNextGap = 0;
     let lightningTimer = 5.6;
+    let lightningYaw = 0;
     let lightningBolt: [number, number][] = [];
+    let lightningBranches: [number, number][][] = [];
+    let prevFrameCamYaw = camYaw;
     const thunderTimers = new Set<number>();
     let lastFrame = performance.now();
     let simTime = 0;
@@ -2590,7 +2745,19 @@ function LakesideMeadowComponent() {
         return u * u * (3 - 2 * u);
       };
 
-      const dt = Math.min((now - lastFrame) / 1000, 0.04);
+      const rawDtMs = now - lastFrame;
+      if (rawDtMs > 30 && rawDtMs < 250 && dprCap > minDprCap) {
+        slowFrames++;
+        if (slowFrames >= 10) {
+          slowFrames = 0;
+          dprCap = Math.max(minDprCap, Number((dprCap - 0.15).toFixed(2)));
+          resize();
+        }
+      } else {
+        slowFrames = Math.max(0, slowFrames - 1);
+      }
+
+      const dt = Math.min(rawDtMs / 1000, 0.04);
       lastFrame = now;
       simTime += dt;
       const t = simTime;
@@ -2601,6 +2768,8 @@ function LakesideMeadowComponent() {
       const targetYaw = targetYawRef.current;
       camYaw += (targetYaw - camYaw) * Math.min(1, dt * 6.0);
       if (Math.abs(targetYaw - camYaw) < 0.001) camYaw = targetYaw;
+      const deltaYaw = camYaw - prevFrameCamYaw;
+      prevFrameCamYaw = camYaw;
 
       if (useWebGL && gl && Math.abs(camYaw - lastCamYaw) > 0.0005) {
         updateCameraMatrices(0, camYaw);
@@ -2676,7 +2845,7 @@ function LakesideMeadowComponent() {
       const hoverPosLerp = Math.min(1, dt * 32.0);
       hover.wx += (hover.targetWx - hover.wx) * hoverPosLerp;
       hover.wz += (hover.targetWz - hover.wz) * hoverPosLerp;
-      const hoverStrRate = hover.targetStrength > hover.strength ? 1.6 : 1.85;
+      const hoverStrRate = hover.targetStrength > hover.strength ? (isMobileTier ? 12.0 : 1.6) : 1.85;
       hover.strength += (hover.targetStrength - hover.strength) * Math.min(1, dt * hoverStrRate);
       const velEase = Math.min(1, dt * 2.1);
       hover.velX += (hover.targetVelX - hover.velX) * velEase;
@@ -2717,19 +2886,45 @@ function LakesideMeadowComponent() {
         if (rainVal > 0.55) {
           lightningTimer -= dt;
           if (lightningTimer <= 0) {
-            lightningFlash = 1.0;
+            lightningPeak = 1.15 + Math.random() * 0.35;
+            lightningFlash = lightningPeak;
+            lightningDecayRate = 7.5 + Math.random() * 6.5;
+            lightningFlashesLeft = 1 + Math.floor(Math.random() * 2); // 2-3 total flashes
+            lightningNextGap = 0.045 + Math.random() * 0.12;
             lightningTimer = 8.4 + Math.random() * 11.6;
-            const startX = 0.15 + Math.random() * 0.70;
-            const pts: [number, number][] = [[startX, 0.02]];
-            let cx = startX;
-            let cy = 0.02;
-            const segs = 7;
+            lightningYaw = camYaw + (Math.random() - 0.5) * 0.72;
+
+            // Detailed, sharp jagged main bolt (relative dx from lightningYaw, y from top)
+            const pts: [number, number][] = [[0, 0.01]];
+            const branches: [number, number][][] = [];
+            let cx = 0;
+            let cy = 0.01;
+            const segs = 17;
             for (let s = 0; s < segs; s++) {
-              cx += (Math.random() - 0.5) * 0.06;
-              cy += 0.045 + Math.random() * 0.035;
+              const kink = s % 3 === 0 ? 0.046 : 0.026;
+              cx += (Math.random() - 0.5) * kink;
+              cx = Math.max(-0.14, Math.min(0.14, cx));
+              cy += 0.024 + Math.random() * 0.022;
               pts.push([cx, cy]);
+
+              // Spawn 3-4 sharp forked sub-branches off upper/mid nodes
+              if (s >= 2 && s <= 12 && branches.length < 4 && Math.random() < 0.42) {
+                const dir = cx >= 0 ? 1 : -1;
+                const bPts: [number, number][] = [[cx, cy]];
+                let bx = cx;
+                let by = cy;
+                const bSegs = 4 + Math.floor(Math.random() * 4);
+                for (let bs = 0; bs < bSegs; bs++) {
+                  bx += dir * (0.008 + Math.random() * 0.018) + (Math.random() - 0.5) * 0.014;
+                  by += 0.018 + Math.random() * 0.02;
+                  bPts.push([bx, by]);
+                }
+                branches.push(bPts);
+              }
             }
             lightningBolt = pts;
+            lightningBranches = branches;
+
             const thunderDelay = 1500 + Math.random() * 1800;
             const tId = window.setTimeout(() => {
               thunderTimers.delete(tId);
@@ -2739,7 +2934,17 @@ function LakesideMeadowComponent() {
           }
         }
       }
-      lightningFlash = Math.max(0, lightningFlash - dt * 3.8);
+      lightningFlash = Math.max(0, lightningFlash - dt * lightningDecayRate);
+      if (lightningFlashesLeft > 0 && lightningFlash <= 0.14) {
+        lightningNextGap -= dt;
+        if (lightningNextGap <= 0) {
+          lightningFlashesLeft--;
+          lightningPeak = 0.8 + Math.random() * 0.65;
+          lightningFlash = lightningPeak;
+          lightningDecayRate = 6.5 + Math.random() * 8.0;
+          lightningNextGap = 0.04 + Math.random() * 0.14;
+        }
+      }
 
       // Moon: follows real-life opposite cycle — rises in the east at 6:15 PM (18.25), peaks 12:00 AM, sets in the lake at 5:45 AM (5.75)
       const nightHours = nextMod >= 12.0 ? nextMod - 18.25 : nextMod + 5.75;
@@ -2755,13 +2960,24 @@ function LakesideMeadowComponent() {
       const moonDir: [number, number, number] = [moonX, moonY, moonZ];
       const starAxisDeg = (moonPhi * 180) / Math.PI;
 
+      const useBloomPass = Boolean(
+        enableBloom &&
+        bloomExtractProg &&
+        bloomBlurProg &&
+        compositeProg &&
+        sceneTarget &&
+        bloomTargetA &&
+        bloomTargetB
+      );
+
       if (
-        useWebGL && gl && skyProg && terrainProg && propProg && grassProg && flowerProg &&
-        bloomExtractProg && bloomBlurProg && compositeProg &&
-        sceneTarget && bloomTargetA && bloomTargetB
+        useWebGL && gl && skyProg && terrainProg && propProg && grassProg && flowerProg
       ) {
-        // ── Pass A: Render 3D Scene to sceneTarget FBO ──
-        gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget.fbo);
+        // ── Pass A: Render 3D Scene (to sceneTarget FBO if bloom enabled, else direct to backbuffer) ──
+        gl.bindFramebuffer(
+          gl.FRAMEBUFFER,
+          useBloomPass && sceneTarget ? sceneTarget.fbo : null
+        );
         gl.viewport(0, 0, glCanvas.width, glCanvas.height);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -2770,43 +2986,135 @@ function LakesideMeadowComponent() {
           gl.disable(gl.DEPTH_TEST);
           gl.useProgram(skyProg);
           gl.bindVertexArray(quadVao);
-          gl.uniform2f(gl.getUniformLocation(skyProg, "u_cloudOffset"), cloudOffsetX, cloudOffsetY);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_time"), reduceMotion ? 0 : t);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_dark"), darkVal);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_rain"), rainVal);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_evening"), evening);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_lightning"), lightningFlash);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_scrollZoom"), scrollZoom);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_curtain"), bgFadeOut);
-          gl.uniform1f(gl.getUniformLocation(skyProg, "u_starAngle"), (starAxisDeg * Math.PI) / 180);
-          gl.uniform3fv(gl.getUniformLocation(skyProg, "u_sunDir"), sunDir);
-          gl.uniform3fv(gl.getUniformLocation(skyProg, "u_moonDir"), moonDir);
-          gl.uniformMatrix4fv(gl.getUniformLocation(skyProg, "u_invProjView"), false, invProjView);
-          gl.uniform2f(gl.getUniformLocation(skyProg, "u_res"), glCanvas.width, glCanvas.height);
+          gl.uniform2f(skyU.u_cloudOffset, cloudOffsetX, cloudOffsetY);
+          gl.uniform1f(skyU.u_time, reduceMotion ? 0 : t);
+          gl.uniform1f(skyU.u_dark, darkVal);
+          gl.uniform1f(skyU.u_rain, rainVal);
+          gl.uniform1f(skyU.u_evening, evening);
+          gl.uniform1f(skyU.u_lightning, lightningFlash);
+          gl.uniform1f(skyU.u_scrollZoom, scrollZoom);
+          gl.uniform1f(skyU.u_curtain, bgFadeOut);
+          gl.uniform1f(skyU.u_starAngle, (starAxisDeg * Math.PI) / 180);
+          gl.uniform3fv(skyU.u_sunDir, sunDir);
+          gl.uniform3fv(skyU.u_moonDir, moonDir);
+          gl.uniformMatrix4fv(skyU.u_invProjView, false, invProjView);
+          gl.uniform2f(skyU.u_res, glCanvas.width, glCanvas.height);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+          // Render lightning bolt in the sky layer (behind terrain, grass, flowers, props, and lake)
+          if (lightningProg && lightningVao && lightningBuf && !reduceMotion && lightningFlash > 0.02 && lightningBolt.length > 1) {
+            const halfHFovL = Math.atan(Math.tan(baseFovRadCached * 0.5) * aspectCached);
+            const tanHalfHFovL = Math.max(0.15, Math.tan(halfHFovL));
+            const relLAz = Math.atan2(Math.sin(lightningYaw - camYaw), Math.cos(lightningYaw - camYaw));
+            if (Math.abs(relLAz) < halfHFovL * 1.45) {
+              const centerX = 0.5 + Math.tan(relLAz) / (2 * tanHalfHFovL);
+              const alpha = Math.min(1, lightningFlash * 1.15);
+              const pushPolylineRibbon = (pts: [number, number][], halfPx: number, out: number[]) => {
+                for (let i = 0; i < pts.length - 1; i++) {
+                  const x0 = centerX + pts[i][0];
+                  const y0 = pts[i][1];
+                  const x1 = centerX + pts[i + 1][0];
+                  const y1 = pts[i + 1][1];
+                  const dx = (x1 - x0) * width;
+                  const dy = (y1 - y0) * height;
+                  const len = Math.hypot(dx, dy);
+                  if (len < 0.5) continue;
+                  const ox = (-dy / len) * halfPx;
+                  const oy = (dx / len) * halfPx;
+                  const ndx = (ox * 2) / width;
+                  const ndy = (-oy * 2) / height;
+                  const ax = x0 * 2 - 1;
+                  const ay = 1 - y0 * 2;
+                  const bx = x1 * 2 - 1;
+                  const by = 1 - y1 * 2;
+                  // Left wing (0 -> 1)
+                  out.push(
+                    ax + ndx, ay + ndy, 0,
+                    ax, ay, 1,
+                    bx + ndx, by + ndy, 0,
+                    ax, ay, 1,
+                    bx, by, 1,
+                    bx + ndx, by + ndy, 0,
+                  );
+                  // Right wing (1 -> 0)
+                  out.push(
+                    ax, ay, 1,
+                    ax - ndx, ay - ndy, 0,
+                    bx, by, 1,
+                    ax - ndx, ay - ndy, 0,
+                    bx - ndx, by - ndy, 0,
+                    bx, by, 1,
+                  );
+                }
+              };
+
+              gl.enable(gl.BLEND);
+              gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+              gl.useProgram(lightningProg);
+              gl.bindVertexArray(lightningVao);
+              gl.bindBuffer(gl.ARRAY_BUFFER, lightningBuf);
+
+              // Outer glow
+              const glowVerts: number[] = [];
+              pushPolylineRibbon(lightningBolt, 6.5, glowVerts);
+              if (glowVerts.length > 0) {
+                gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(glowVerts), gl.DYNAMIC_DRAW);
+                gl.uniform3f(lightningU.u_color, 0.58, 0.80, 1.0);
+                gl.uniform1f(lightningU.u_intensity, alpha * 0.7);
+                gl.drawArrays(gl.TRIANGLES, 0, glowVerts.length / 3);
+              }
+
+              // Forked branches
+              if (lightningBranches.length > 0) {
+                const branchVerts: number[] = [];
+                for (let br = 0; br < lightningBranches.length; br++) {
+                  pushPolylineRibbon(lightningBranches[br], 1.25, branchVerts);
+                }
+                if (branchVerts.length > 0) {
+                  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(branchVerts), gl.DYNAMIC_DRAW);
+                  gl.uniform3f(lightningU.u_color, 0.86, 0.94, 1.0);
+                  gl.uniform1f(lightningU.u_intensity, alpha * 0.9);
+                  gl.drawArrays(gl.TRIANGLES, 0, branchVerts.length / 3);
+                }
+              }
+
+              // Razor-sharp white-hot core
+              const coreVerts: number[] = [];
+              pushPolylineRibbon(lightningBolt, 1.65, coreVerts);
+              if (coreVerts.length > 0) {
+                gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(coreVerts), gl.DYNAMIC_DRAW);
+                gl.uniform3f(lightningU.u_color, 1.0, 1.0, 1.0);
+                gl.uniform1f(lightningU.u_intensity, Math.min(1.0, alpha * 1.35));
+                gl.drawArrays(gl.TRIANGLES, 0, coreVerts.length / 3);
+              }
+
+              gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+              gl.disable(gl.BLEND);
+            }
+          }
 
           gl.enable(gl.DEPTH_TEST);
           gl.depthFunc(gl.LESS);
 
           gl.useProgram(terrainProg);
           gl.bindVertexArray(terrainVao);
-          gl.uniformMatrix4fv(gl.getUniformLocation(terrainProg, "u_projView"), false, projView);
-          gl.uniform1f(gl.getUniformLocation(terrainProg, "u_dark"), darkVal);
-          gl.uniform1f(gl.getUniformLocation(terrainProg, "u_rain"), rainVal);
-          gl.uniform1f(gl.getUniformLocation(terrainProg, "u_evening"), evening);
-          gl.uniform1f(gl.getUniformLocation(terrainProg, "u_curtain"), bgFadeOut);
+          gl.uniformMatrix4fv(terrainU.u_projView, false, projView);
+          gl.uniform1f(terrainU.u_dark, darkVal);
+          gl.uniform1f(terrainU.u_rain, rainVal);
+          gl.uniform1f(terrainU.u_evening, evening);
+          gl.uniform1f(terrainU.u_curtain, bgFadeOut);
           gl.drawArrays(gl.TRIANGLES, 0, terrainVertCount);
 
           gl.useProgram(propProg);
           gl.bindVertexArray(propVao);
-          gl.uniformMatrix4fv(gl.getUniformLocation(propProg, "u_projView"), false, projView);
-          gl.uniform1f(gl.getUniformLocation(propProg, "u_wheelAngle"), wheelAngle);
-          gl.uniform3fv(gl.getUniformLocation(propProg, "u_wheelPivot"), wheelPivot);
-          gl.uniform1f(gl.getUniformLocation(propProg, "u_dark"), darkVal);
-          gl.uniform1f(gl.getUniformLocation(propProg, "u_rain"), rainVal);
-          gl.uniform1f(gl.getUniformLocation(propProg, "u_evening"), evening);
-          gl.uniform3fv(gl.getUniformLocation(propProg, "u_sunDir"), sunDir);
-          gl.uniform3fv(gl.getUniformLocation(propProg, "u_moonDir"), moonDir);
+          gl.uniformMatrix4fv(propU.u_projView, false, projView);
+          gl.uniform1f(propU.u_wheelAngle, wheelAngle);
+          gl.uniform3fv(propU.u_wheelPivot, wheelPivot);
+          gl.uniform1f(propU.u_dark, darkVal);
+          gl.uniform1f(propU.u_rain, rainVal);
+          gl.uniform1f(propU.u_evening, evening);
+          gl.uniform3fv(propU.u_sunDir, sunDir);
+          gl.uniform3fv(propU.u_moonDir, moonDir);
           gl.drawArrays(gl.TRIANGLES, 0, propVertCount);
         } else {
           gl.enable(gl.DEPTH_TEST);
@@ -2816,40 +3124,49 @@ function LakesideMeadowComponent() {
         const hoverVec: [number, number, number, number] = [
           hover.wx, hover.wz, hover.velX, hover.velZ,
         ];
+        let trailActive = 0;
+        for (let i = 0; i < 16; i++) {
+          if (trailStr[i] > 0.01) {
+            trailActive = 1;
+            break;
+          }
+        }
 
         gl.useProgram(grassProg);
         gl.bindVertexArray(grassVao);
-        gl.uniformMatrix4fv(gl.getUniformLocation(grassProg, "u_projView"), false, projView);
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_grassPhase"), reduceMotion ? 0 : grassPhase);
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_windAmp"), windAmp);
-        gl.uniform2f(gl.getUniformLocation(grassProg, "u_windDir"), curWindDirX, curWindDirZ);
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_scrollZoom"), scrollZoom);
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_curtain"), curtainOpen);
-        gl.uniform2f(gl.getUniformLocation(grassProg, "u_camDir"), Math.sin(camYaw), -Math.cos(camYaw));
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_rain"), rainVal);
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_dark"), darkVal);
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_evening"), evening);
-        gl.uniform4fv(gl.getUniformLocation(grassProg, "u_hoverPos"), hoverVec);
-        gl.uniform1f(gl.getUniformLocation(grassProg, "u_hoverStr"), hover.strength);
-        gl.uniform4fv(gl.getUniformLocation(grassProg, "u_trail"), trail);
-        gl.uniform1fv(gl.getUniformLocation(grassProg, "u_trailStr"), trailStr);
+        gl.uniformMatrix4fv(grassU.u_projView, false, projView);
+        gl.uniform1f(grassU.u_grassPhase, reduceMotion ? 0 : grassPhase);
+        gl.uniform1f(grassU.u_windAmp, windAmp);
+        gl.uniform2f(grassU.u_windDir, curWindDirX, curWindDirZ);
+        gl.uniform1f(grassU.u_scrollZoom, scrollZoom);
+        gl.uniform1f(grassU.u_curtain, curtainOpen);
+        gl.uniform2f(grassU.u_camDir, Math.sin(camYaw), -Math.cos(camYaw));
+        gl.uniform1f(grassU.u_rain, rainVal);
+        gl.uniform1f(grassU.u_dark, darkVal);
+        gl.uniform1f(grassU.u_evening, evening);
+        gl.uniform4fv(grassU.u_hoverPos, hoverVec);
+        gl.uniform1f(grassU.u_hoverStr, hover.strength);
+        gl.uniform1f(grassU.u_trailActive, trailActive);
+        gl.uniform4fv(grassU.u_trail, trail);
+        gl.uniform1fv(grassU.u_trailStr, trailStr);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, grassSegments * 6, bladeCount);
 
         if (curtainOpen <= 0.001) {
           gl.useProgram(flowerProg);
           gl.bindVertexArray(flowerVao);
-          gl.uniformMatrix4fv(gl.getUniformLocation(flowerProg, "u_projView"), false, projView);
-          gl.uniform1f(gl.getUniformLocation(flowerProg, "u_grassPhase"), reduceMotion ? 0 : grassPhase);
-          gl.uniform1f(gl.getUniformLocation(flowerProg, "u_windAmp"), windAmp);
-          gl.uniform2f(gl.getUniformLocation(flowerProg, "u_windDir"), curWindDirX, curWindDirZ);
-          gl.uniform1f(gl.getUniformLocation(flowerProg, "u_curtain"), curtainOpen);
-          gl.uniform1f(gl.getUniformLocation(flowerProg, "u_rain"), rainVal);
-          gl.uniform1f(gl.getUniformLocation(flowerProg, "u_dark"), darkVal);
-          gl.uniform1f(gl.getUniformLocation(flowerProg, "u_evening"), evening);
-          gl.uniform4fv(gl.getUniformLocation(flowerProg, "u_hoverPos"), hoverVec);
-          gl.uniform1f(gl.getUniformLocation(flowerProg, "u_hoverStr"), hover.strength);
-          gl.uniform4fv(gl.getUniformLocation(flowerProg, "u_trail"), trail);
-          gl.uniform1fv(gl.getUniformLocation(flowerProg, "u_trailStr"), trailStr);
+          gl.uniformMatrix4fv(flowerU.u_projView, false, projView);
+          gl.uniform1f(flowerU.u_grassPhase, reduceMotion ? 0 : grassPhase);
+          gl.uniform1f(flowerU.u_windAmp, windAmp);
+          gl.uniform2f(flowerU.u_windDir, curWindDirX, curWindDirZ);
+          gl.uniform1f(flowerU.u_curtain, curtainOpen);
+          gl.uniform1f(flowerU.u_rain, rainVal);
+          gl.uniform1f(flowerU.u_dark, darkVal);
+          gl.uniform1f(flowerU.u_evening, evening);
+          gl.uniform4fv(flowerU.u_hoverPos, hoverVec);
+          gl.uniform1f(flowerU.u_hoverStr, hover.strength);
+          gl.uniform1f(flowerU.u_trailActive, trailActive);
+          gl.uniform4fv(flowerU.u_trail, trail);
+          gl.uniform1fv(flowerU.u_trailStr, trailStr);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, flowerCount);
         }
 
@@ -2858,99 +3175,91 @@ function LakesideMeadowComponent() {
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
           gl.useProgram(lakeProg);
           gl.bindVertexArray(lakeVao);
-          gl.uniformMatrix4fv(gl.getUniformLocation(lakeProg, "u_projView"), false, projView);
-          gl.uniform1f(gl.getUniformLocation(lakeProg, "u_time"), reduceMotion ? 0 : t);
-          gl.uniform1f(gl.getUniformLocation(lakeProg, "u_dark"), darkVal);
-          gl.uniform1f(gl.getUniformLocation(lakeProg, "u_rain"), rainVal);
-          gl.uniform1f(gl.getUniformLocation(lakeProg, "u_evening"), evening);
-          gl.uniform1f(gl.getUniformLocation(lakeProg, "u_lightning"), lightningFlash);
-          gl.uniform1f(gl.getUniformLocation(lakeProg, "u_windAmp"), windAmp);
-          gl.uniform2f(gl.getUniformLocation(lakeProg, "u_windDir"), curWindDirX, curWindDirZ);
-          gl.uniform2f(gl.getUniformLocation(lakeProg, "u_cloudOffset"), cloudOffsetX, cloudOffsetY);
+          gl.uniformMatrix4fv(lakeU.u_projView, false, projView);
+          gl.uniform1f(lakeU.u_time, reduceMotion ? 0 : t);
+          gl.uniform1f(lakeU.u_dark, darkVal);
+          gl.uniform1f(lakeU.u_rain, rainVal);
+          gl.uniform1f(lakeU.u_evening, evening);
+          gl.uniform1f(lakeU.u_lightning, lightningFlash);
+          gl.uniform1f(lakeU.u_windAmp, windAmp);
+          gl.uniform2f(lakeU.u_windDir, curWindDirX, curWindDirZ);
+          gl.uniform2f(lakeU.u_cloudOffset, cloudOffsetX, cloudOffsetY);
           const eyeYNow = 20.0 + (4.2 - 20.0) * scrollZoom;
           const eyeXNow = Math.sin(camYaw) * (11.5 * scrollZoom);
           const eyeZNow = 17.0 - Math.cos(camYaw) * (11.5 * scrollZoom);
-          gl.uniform3f(gl.getUniformLocation(lakeProg, "u_camPos"), eyeXNow, eyeYNow, eyeZNow);
-          gl.uniform3fv(gl.getUniformLocation(lakeProg, "u_sunDir"), sunDir);
-          gl.uniform3fv(gl.getUniformLocation(lakeProg, "u_moonDir"), moonDir);
+          gl.uniform3f(lakeU.u_camPos, eyeXNow, eyeYNow, eyeZNow);
+          gl.uniform3fv(lakeU.u_sunDir, sunDir);
+          gl.uniform3fv(lakeU.u_moonDir, moonDir);
           gl.drawArrays(gl.TRIANGLES, 0, lakeVertCount);
           gl.disable(gl.BLEND);
         }
 
-        // ── Pass B: Extract Bright Regions -> bloomTargetA ──
-        gl.disable(gl.DEPTH_TEST);
-        gl.bindVertexArray(quadVao);
+        if (useBloomPass && sceneTarget && bloomTargetA && bloomTargetB) {
+          // ── Pass B: Extract Bright Regions -> bloomTargetA ──
+          gl.disable(gl.DEPTH_TEST);
+          gl.bindVertexArray(quadVao);
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, bloomTargetA.fbo);
-        gl.viewport(0, 0, bloomW, bloomH);
-        gl.useProgram(bloomExtractProg);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, sceneTarget.tex);
-        gl.uniform1i(gl.getUniformLocation(bloomExtractProg, "u_tex"), 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, bloomTargetA.fbo);
+          gl.viewport(0, 0, bloomW, bloomH);
+          gl.useProgram(bloomExtractProg);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, sceneTarget.tex);
+          gl.uniform1i(bloomExtractU.u_tex, 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-        // ── Pass C: Separable Gaussian Blur (Horizontal + Vertical) ──
-        gl.useProgram(bloomBlurProg);
-        gl.uniform1i(gl.getUniformLocation(bloomBlurProg, "u_tex"), 0);
+          // ── Pass C: Separable Gaussian Blur (Horizontal + Vertical) ──
+          gl.useProgram(bloomBlurProg);
+          gl.uniform1i(bloomBlurU.u_tex, 0);
 
-        // Horizontal: A -> B
-        gl.bindFramebuffer(gl.FRAMEBUFFER, bloomTargetB.fbo);
-        gl.bindTexture(gl.TEXTURE_2D, bloomTargetA.tex);
-        gl.uniform2f(gl.getUniformLocation(bloomBlurProg, "u_dir"), 1.6 / bloomW, 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+          // Horizontal: A -> B
+          gl.bindFramebuffer(gl.FRAMEBUFFER, bloomTargetB.fbo);
+          gl.bindTexture(gl.TEXTURE_2D, bloomTargetA.tex);
+          gl.uniform2f(bloomBlurU.u_dir, 1.6 / bloomW, 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-        // Vertical: B -> A
-        gl.bindFramebuffer(gl.FRAMEBUFFER, bloomTargetA.fbo);
-        gl.bindTexture(gl.TEXTURE_2D, bloomTargetB.tex);
-        gl.uniform2f(gl.getUniformLocation(bloomBlurProg, "u_dir"), 0, 1.6 / bloomH);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+          // Vertical: B -> A
+          gl.bindFramebuffer(gl.FRAMEBUFFER, bloomTargetA.fbo);
+          gl.bindTexture(gl.TEXTURE_2D, bloomTargetB.tex);
+          gl.uniform2f(bloomBlurU.u_dir, 0, 1.6 / bloomH);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-        // ── Pass D: Composite Scene + Bloom to Default Backbuffer ──
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.viewport(0, 0, glCanvas.width, glCanvas.height);
-        gl.useProgram(compositeProg);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, sceneTarget.tex);
-        gl.uniform1i(gl.getUniformLocation(compositeProg, "u_scene"), 0);
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, bloomTargetA.tex);
-        gl.uniform1i(gl.getUniformLocation(compositeProg, "u_bloom"), 1);
-        const bloomIntensity = (0.36 + evening * 0.22) * (1.0 - rainVal * 0.55) + darkVal * 0.14;
-        gl.uniform1f(gl.getUniformLocation(compositeProg, "u_bloomStrength"), bloomIntensity);
-        gl.uniform2f(gl.getUniformLocation(compositeProg, "u_texelSize"), 1 / glCanvas.width, 1 / glCanvas.height);
-        gl.uniform1f(gl.getUniformLocation(compositeProg, "u_scrollZoom"), scrollZoom);
-        gl.uniform1f(gl.getUniformLocation(compositeProg, "u_curtain"), curtainOpen);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+          // ── Pass D: Composite Scene + Bloom to Default Backbuffer ──
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+          gl.useProgram(compositeProg);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, sceneTarget.tex);
+          gl.uniform1i(compositeU.u_scene, 0);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, bloomTargetA.tex);
+          gl.uniform1i(compositeU.u_bloom, 1);
+          const bloomIntensity = (0.36 + evening * 0.22) * (1.0 - rainVal * 0.55) + darkVal * 0.14;
+          gl.uniform1f(compositeU.u_bloomStrength, bloomIntensity);
+          gl.uniform2f(compositeU.u_texelSize, 1 / glCanvas.width, 1 / glCanvas.height);
+          gl.uniform1f(compositeU.u_scrollZoom, scrollZoom);
+          gl.uniform1f(compositeU.u_curtain, curtainOpen);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
       }
 
       ctx2d.clearRect(0, 0, width, height);
       if (!reduceMotion) {
-        if (lightningFlash > 0.02 && lightningBolt.length > 1) {
-          ctx2d.save();
-          ctx2d.fillStyle = `rgba(220, 236, 255, ${(lightningFlash * 0.16).toFixed(3)})`;
+        const halfHFov = Math.atan(Math.tan(baseFovRadCached * 0.5) * aspectCached);
+        const tanHalfHFov = Math.max(0.15, Math.tan(halfHFov));
+        const yawScreenShift = -deltaYaw / (2 * tanHalfHFov);
+
+        if (lightningFlash > 0.02) {
+          ctx2d.fillStyle = `rgba(225, 240, 255, ${Math.min(0.24, lightningFlash * 0.15).toFixed(3)})`;
           ctx2d.fillRect(0, 0, width, height);
-          ctx2d.strokeStyle = `rgba(235, 246, 255, ${Math.min(1, lightningFlash * 1.15).toFixed(2)})`;
-          ctx2d.lineWidth = 2.2;
-          ctx2d.shadowColor = "rgba(180, 220, 255, 0.95)";
-          ctx2d.shadowBlur = 16;
-          ctx2d.beginPath();
-          ctx2d.moveTo(lightningBolt[0][0] * width, lightningBolt[0][1] * height);
-          for (let b = 1; b < lightningBolt.length; b++) {
-            ctx2d.lineTo(lightningBolt[b][0] * width, lightningBolt[b][1] * height);
-          }
-          ctx2d.stroke();
-          ctx2d.restore();
         }
         if (rainVal > 0.03) {
           // Layer 3: Distant rain fog / mist (night only)
-          if (darkVal > 0.05) {
-            const fogFade = darkVal * rainVal;
-            const fogGrad = ctx2d.createLinearGradient(0, height * 0.08, 0, height);
-            fogGrad.addColorStop(0, `rgba(14, 22, 34, ${(0.14 * fogFade).toFixed(3)})`);
-            fogGrad.addColorStop(0.55, `rgba(22, 34, 50, ${(0.38 * fogFade).toFixed(3)})`);
-            fogGrad.addColorStop(1, `rgba(18, 28, 42, ${(0.54 * fogFade).toFixed(3)})`);
-            ctx2d.fillStyle = fogGrad;
+          if (darkVal > 0.05 && cachedRainFogGrad) {
+            ctx2d.save();
+            ctx2d.globalAlpha = darkVal * rainVal;
+            ctx2d.fillStyle = cachedRainFogGrad;
             ctx2d.fillRect(0, 0, width, height);
+            ctx2d.restore();
           }
 
           // Layer 2: Mid-ground denser, smaller, slower drops
@@ -2964,11 +3273,13 @@ function LakesideMeadowComponent() {
             const r = midRaindrops[i];
             r.y += r.speed * dt;
             r.x -= (0.08 + windVal * 0.09) * dt;
+            r.x += yawScreenShift * 0.72;
             if (r.y > 1.05) {
               r.y = -0.05;
               r.x = Math.random();
             }
             if (r.x < -0.05) r.x += 1.1;
+            else if (r.x > 1.05) r.x -= 1.1;
             const rx = r.x * width;
             const ry = r.y * height;
             ctx2d.moveTo(rx, ry);
@@ -2987,11 +3298,13 @@ function LakesideMeadowComponent() {
             const r = raindrops[i];
             r.y += r.speed * dt;
             r.x -= (0.14 + windVal * 0.15) * dt;
+            r.x += yawScreenShift;
             if (r.y > 1.05) {
               r.y = -0.05;
               r.x = Math.random();
             }
             if (r.x < -0.05) r.x += 1.1;
+            else if (r.x > 1.05) r.x -= 1.1;
             const rx = r.x * width;
             const ry = r.y * height;
             ctx2d.moveTo(rx, ry);
@@ -3000,8 +3313,6 @@ function LakesideMeadowComponent() {
           ctx2d.stroke();
         }
 
-        const halfHFov = Math.atan(Math.tan(baseFovRadCached * 0.5) * aspectCached);
-        const tanHalfHFov = Math.max(0.15, Math.tan(halfHFov));
         const projectAzToScreenX = (az: number): number | null => {
           const relAz = Math.atan2(Math.sin(az - camYaw), Math.cos(az - camYaw));
           if (Math.abs(relAz) > halfHFov * 1.15) return null;
@@ -3037,8 +3348,16 @@ function LakesideMeadowComponent() {
         const stepButterfly = (c: HeadingCreature) => {
           c.timer -= dt;
           if (c.perched) {
-            if (c.timer <= 0) {
+            const pSx = projectAzToScreenX(c.x);
+            const pHit = pSx !== null ? raycastHill(pSx * 2 - 1, 1 - c.y * 2) : null;
+            const onPlain =
+              pHit !== null &&
+              pHit[1] <= 52 &&
+              hillHeight(pHit[0], pHit[1]) >= LAKE_Y + 0.25 &&
+              c.y >= 0.56;
+            if (!onPlain || c.timer <= 0) {
               c.perched = false;
+              c.airTime = 0;
               c.takeoffProgress = 0;
               const upAngle = -Math.PI * (0.2 + Math.random() * 0.6);
               c.heading = upAngle;
@@ -3053,6 +3372,7 @@ function LakesideMeadowComponent() {
           }
 
           if (c.landing) {
+            c.airTime = 0;
             c.landProgress = Math.min(1, c.landProgress + dt / 0.65);
             const e = c.landProgress * c.landProgress * (3 - 2 * c.landProgress);
             c.y = c.landStartY + (c.landTargetY - c.landStartY) * e;
@@ -3075,6 +3395,8 @@ function LakesideMeadowComponent() {
               ? c.takeoffProgress * c.takeoffProgress * (3 - 2 * c.takeoffProgress)
               : 1;
 
+          c.airTime += dt;
+
           c.steerTimer -= dt;
           if (c.steerTimer <= 0) {
             c.targetHeading = c.heading + (Math.random() - 0.5) * 2.4;
@@ -3084,10 +3406,13 @@ function LakesideMeadowComponent() {
             c.steerTimer = 0.32 + Math.random() * 0.6;
           }
 
-          if (c.y < 0.44) {
+          if (c.airTime >= 8.0) {
+            c.targetHeading = c.x > 0 ? Math.PI : 0;
+            c.targetPitch = c.y < 0.62 ? 0.25 : -0.15;
+          } else if (c.y < 0.54) {
             c.targetHeading = Math.PI * (0.22 + Math.random() * 0.56);
             c.targetPitch = 0.18;
-          } else if (c.y > 0.67) {
+          } else if (c.y > 0.68) {
             c.targetHeading = -Math.PI * (0.22 + Math.random() * 0.56);
             c.targetPitch = -0.18;
           }
@@ -3121,25 +3446,44 @@ function LakesideMeadowComponent() {
             c.x = -2.32;
             c.targetHeading = (Math.random() - 0.5) * 0.8;
           }
-          if (c.y < 0.42) c.y = 0.42;
-          if (c.y > 0.70) c.y = 0.70;
+          if (c.y < 0.52) c.y = 0.52;
+          if (c.y > 0.71) c.y = 0.71;
 
-          if (c.timer <= 0 && takeoffEase >= 1) {
+          const forceLand = c.airTime >= 10.0;
+          if ((c.timer <= 0 && takeoffEase >= 1) || forceLand) {
             const landSx = projectAzToScreenX(c.x);
             const hit = landSx !== null ? raycastHill(landSx * 2 - 1, 1 - c.y * 2) : null;
-            if (hit && hit[1] <= 56) {
+            if (hit && hit[1] <= 52 && hillHeight(hit[0], hit[1]) >= LAKE_Y + 0.25) {
               const [hx, hz] = hit;
-              const hy = hillHeight(hx, hz) + 0.9;
+              const hy = hillHeight(hx, hz) + 0.52;
               const cy = projView[1] * hx + projView[5] * hy + projView[9] * hz + projView[13];
               const cw = projView[3] * hx + projView[7] * hy + projView[11] * hz + projView[15];
               const strandNormY = (1 - cy / Math.max(0.001, cw)) * 0.5;
-              if (strandNormY >= 0.45 && strandNormY <= 0.69) {
+              const checkHit = landSx !== null ? raycastHill(landSx * 2 - 1, 1 - strandNormY * 2) : null;
+              if (
+                strandNormY >= 0.56 &&
+                strandNormY <= 0.72 &&
+                checkHit &&
+                checkHit[1] <= 52 &&
+                hillHeight(checkHit[0], checkHit[1]) >= LAKE_Y + 0.25
+              ) {
                 c.landing = true;
+                c.airTime = 0;
                 c.landStartX = c.x;
                 c.landStartY = c.y;
                 c.landTargetY = strandNormY;
                 c.landProgress = 0;
+                return;
               }
+            }
+            if (forceLand) {
+              c.perched = true;
+              c.landing = false;
+              c.airTime = 0;
+              c.speed = 0;
+              c.x = Math.max(-1.0, Math.min(1.0, c.x));
+              c.y = Math.max(0.58, Math.min(0.68, c.y));
+              c.timer = 2.0 + Math.random() * 4.0;
             }
           }
         };
@@ -3543,8 +3887,47 @@ function LakesideMeadowComponent() {
     renderFrame(performance.now());
     if (!reduceMotion) startLoop();
 
-    // Preload all audio tracks (prioritizing active track) and unlock in capture phase on first gesture
-    void ambientAudio.preloadAll();
+    // Load all 3D assets (initial frames) and all ambient audio tracks upfront before revealing the scene
+    let disposed = false;
+    let sceneReady = false;
+    let audioReady = false;
+    let audioPct = 0;
+    let initRaf1 = 0;
+    let initRaf2 = 0;
+    const syncProgress = () => {
+      if (disposed) return;
+      const pct = Math.min(100, Math.round((sceneReady ? 35 : 15) + audioPct * 0.65));
+      setLoadProgress((prev) => Math.max(prev, pct));
+      if (sceneReady && audioReady) {
+        setLoadProgress(100);
+        setIsSceneReady(true);
+      }
+    };
+
+    initRaf1 = window.requestAnimationFrame(() => {
+      initRaf2 = window.requestAnimationFrame(() => {
+        sceneReady = true;
+        syncProgress();
+      });
+    });
+
+    const fallbackTimer = window.setTimeout(() => {
+      sceneReady = true;
+      audioReady = true;
+      audioPct = 100;
+      syncProgress();
+    }, 6000);
+
+    void ambientAudio
+      .preloadAll((loaded, total) => {
+        audioPct = total > 0 ? Math.round((loaded / total) * 100) : 100;
+        syncProgress();
+      })
+      .finally(() => {
+        audioReady = true;
+        audioPct = 100;
+        syncProgress();
+      });
     void ambientAudio.startIfEnabled();
     const unlockAudio = async () => {
       const running = await ambientAudio.startIfEnabled();
@@ -3563,6 +3946,10 @@ function LakesideMeadowComponent() {
     document.addEventListener("touchend", unlockAudio, { capture: true, passive: true });
 
     return () => {
+      disposed = true;
+      window.cancelAnimationFrame(initRaf1);
+      window.cancelAnimationFrame(initRaf2);
+      window.clearTimeout(fallbackTimer);
       thunderTimers.forEach((tId) => window.clearTimeout(tId));
       thunderTimers.clear();
       document.removeEventListener("pointerdown", unlockAudio, true);
@@ -3585,13 +3972,13 @@ function LakesideMeadowComponent() {
       document.body.style.cursor = "";
       disposeFbos();
       if (gl) {
-        [quadBuf, terrainBuf, propBuf, bladeGeoBuf, grassInstPosBuf, grassInstMetaBuf, flowerGeoBuf, flowerInstPosBuf, flowerInstColBuf, lakeBuf].forEach((b) => {
+        [quadBuf, lightningBuf, terrainBuf, propBuf, bladeGeoBuf, grassInstPosBuf, grassInstMetaBuf, flowerGeoBuf, flowerInstPosBuf, flowerInstColBuf, lakeBuf].forEach((b) => {
           if (b) gl.deleteBuffer(b);
         });
-        [quadVao, terrainVao, propVao, grassVao, flowerVao, lakeVao].forEach((v) => {
+        [quadVao, lightningVao, terrainVao, propVao, grassVao, flowerVao, lakeVao].forEach((v) => {
           if (v) gl.deleteVertexArray(v);
         });
-        [skyProg, terrainProg, propProg, grassProg, flowerProg, lakeProg, bloomExtractProg, bloomBlurProg, compositeProg].forEach((p) => {
+        [skyProg, lightningProg, terrainProg, propProg, grassProg, flowerProg, lakeProg, bloomExtractProg, bloomBlurProg, compositeProg].forEach((p) => {
           if (p) gl.deleteProgram(p);
         });
       }
@@ -3610,25 +3997,34 @@ function LakesideMeadowComponent() {
         <canvas ref={overlayCanvasRef} className="absolute inset-0 z-[2] h-full w-full block" />
       </div>
 
-      {/* Bottom-Left Attribution Link */}
-      <a
-        href="https://github.com/sourabhpy/lakeside-meadow"
-        target="_blank"
-        rel="noopener noreferrer"
-        className={`fixed left-4 sm:left-6 lg:bottom-5 lg:left-8 z-[40] inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-white/75 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-lg backdrop-blur-md transition-all hover:bg-white/90 dark:border-white/15 dark:bg-slate-900/75 dark:text-slate-200 dark:hover:bg-slate-800/90 cursor-pointer select-none touch-manipulation ${timeOpen
-          ? "bottom-[max(8.75rem,calc(env(safe-area-inset-bottom)+7.75rem))]"
-          : "bottom-[max(4.5rem,calc(env(safe-area-inset-bottom)+3.5rem))]"
+      {loaderMounted && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label="Loading Lakeside Meadow"
+          className={`fixed inset-0 z-[60] flex flex-col items-center justify-center gap-3.5 bg-[#060a12] text-white transition-opacity duration-700 select-none ${
+            isSceneReady ? "pointer-events-none opacity-0" : "opacity-100"
           }`}
-      >
-        <IconBrandGithub size={14} stroke={2.1} aria-hidden="true" />
-        <span>A project by Sourabh Sharma</span>
-        <IconArrowUpRight size={13} stroke={2.2} aria-hidden="true" />
-      </a>
+        >
+          <p className="text-sm font-medium tracking-wide text-white/90">
+            Lakeside Meadow
+          </p>
+          <div className="h-1 w-52 overflow-hidden rounded-full bg-white/15">
+            <div
+              className="h-full rounded-full bg-white/85 transition-[width] duration-300 ease-out"
+              style={{ width: `${loadProgress}%` }}
+            />
+          </div>
+          <p className="text-[11px] font-medium text-white/55 tabular-nums">
+            Loading scenery &amp; audio… {loadProgress}%
+          </p>
+        </div>
+      )}
 
-      {/* Glassmorphic Weather, Custom Time & Ambient Sound Controls */}
+      {/* Centered Vertically Stacked Controls & Credits */}
       <div
         ref={controlsRef}
-        className="pointer-events-none select-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-4 sm:right-6 lg:bottom-5 lg:right-8 z-[40] flex flex-col items-end gap-2"
+        className="pointer-events-none select-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] inset-x-0 px-4 z-[40] flex flex-col items-center gap-2.5"
       >
         {timeOpen && (
           <div className="pointer-events-auto w-[calc(100vw-2rem)] sm:w-auto flex flex-col gap-1 rounded-2xl border border-white/35 bg-white/85 px-3 py-1.5 shadow-lg backdrop-blur-md dark:border-white/15 dark:bg-slate-900/85">
@@ -3777,6 +4173,20 @@ function LakesideMeadowComponent() {
               {soundOn ? <IconVolume size={15} stroke={2.2} /> : <IconVolumeOff size={15} stroke={2.2} />}
             </button>
           </div>
+        </div>
+
+        <div className="pointer-events-auto inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)] select-none">
+          <span>A project by</span>
+          <a
+            href="https://github.com/sourabhpy/lakeside-meadow"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-white cursor-pointer touch-manipulation"
+          >
+            <IconBrandGithub size={13} stroke={2.1} aria-hidden="true" />
+            <span>Sourabh Sharma</span>
+            <IconArrowUpRight size={12} stroke={2.2} aria-hidden="true" />
+          </a>
         </div>
       </div>
     </>
