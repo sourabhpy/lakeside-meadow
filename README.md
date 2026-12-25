@@ -10,11 +10,12 @@ An interactive, full-screen **WebGL2 + Canvas 2D** 3D lakeside meadow world buil
 - **Instanced Grass & Wildflowers:** Thousands of wind-reactive grass blades and meadow wildflowers rendered with custom WebGL2 shaders, responding dynamically to wind speed, wind direction, and pointer physics.
 - **Dynamic Sky & Celestial Cycle:** Continuous 24-hour sun and moon arc (`6:15 AM` sunrise to `5:45 PM` sunset; `6:15 PM` moonrise to `5:45 AM` moonset), twilight transitions, drifting volumetric-style clouds, twinkling night stars, and fireflies at dusk/night.
 - **Atmospheric Weather:** Clear day/night, breezy wind gusts, and rainstorms complete with falling rain streaks, darkened storm clouds, occasional lightning bolts, and delayed thunderclaps.
-- **Props & Wildlife:** Distant lakeside silhouette details, animated butterflies in flight and rest, and fireflies that glow during nighttime hours.
+- **Props & Wildlife:** Distant lakeside silhouette details, an interactive 3D oak tree on the lakeside ridge (with multi-level branching, bark-to-green tapered twigs, and time-of-day foliage), animated butterflies in flight and rest, and fireflies that glow during nighttime hours.
 
 ## Interactions & Controls
 
 ### Direct World Interactions (Mouse & Touch)
+- **Pull & Shake the Tree:** Click/press and drag anywhere on the lakeside tree's trunk or canopy to bend it in 3D from any side with continuous rope-stretch audio. Release to let elastic spring physics snap it back, shedding fluttering leaves on violent shakes and during breezy weather.
 - **Brush & Ripple the Grass:** Move your cursor or drag your finger across the meadow to part and ripple grass blades along a 16-point directional trail, triggering procedural grass rustle audio.
 - **Pluck & Fling Grass Tufts:** Click/press and hold on the meadow grass, then drag to pluck a tuft of grass blades; release to send individual strands flying and snapping back into the breeze with a procedural pluck sound.
 - **Rotate Camera View:** Click/touch in the sky above the meadow and drag horizontally to pan the camera yaw (`360°`) around the lakeside horizon. Gentle auto-rotation runs when idle.
@@ -36,7 +37,7 @@ An interactive, full-screen **WebGL2 + Canvas 2D** 3D lakeside meadow world buil
   - `wind-ambience.wav` (Breeze)
   - `rain-thunderstorm.wav` (Rain Day)
   - `calm-thunderstorm.wav` (Rain Night)
-- **Procedural Web Audio Effects:** Real-time synthesized grass rustle on pointer movement, grass snap/pluck sound when pulling tufts, and filtered pink-noise thunderclaps synchronized with lightning flashes.
+- **Procedural & Interactive Web Audio Effects:** Real-time synthesized grass snap/pluck sound when pulling tufts, continuous rope-stretch audio (`rope-stretch.mp3`) while pulling the tree, and filtered pink-noise thunderclaps synchronized with lightning flashes.
 
 ## Getting Started
 
