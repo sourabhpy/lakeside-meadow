@@ -374,7 +374,7 @@ float cloudDensity(vec2 cp, float rain) {
   float detail = fbm(cp * 2.6 + vec2(5.1, -3.4));
   float wispy = noise(cp * 6.2 + vec2(1.7, 8.3));
   float n = base * 0.58 + detail * 0.28 + wispy * 0.14;
-  return smoothstep(0.38 - rain * 0.20, 0.78 - rain * 0.15, n);
+  return smoothstep(0.42 - rain * 0.20, 0.64 - rain * 0.15, n);
 }
 
 void main() {
@@ -385,7 +385,7 @@ void main() {
 
   vec3 sDir = normalize(u_sunDir);
   float sunSide = smoothstep(-0.28, 0.28, rayDir.x * sDir.x);
-  float skyEvening = u_evening * (1.0 - smoothstep(0.55, 0.96, u_dark));
+  float skyEvening = u_evening * (1.0 - smoothstep(0.35, 0.80, u_dark));
   float isSunrise = smoothstep(0.10, -0.22, sDir.x) * skyEvening;
 
   vec3 dayTop = mix(vec3(0.11, 0.41, 0.77), vec3(0.28, 0.48, 0.78), skyEvening);
@@ -425,24 +425,17 @@ void main() {
   float skyAlpha = mix(1.0, 0.0, smoothstep(0.65, 0.98, u_dark) * rainHide);
   col *= skyAlpha;
 
-  // Stars rotate on the exact same 3D celestial path as the moon (east -> sky -> lake)
+  // Stars rotate on the exact same 90° overhead great-circle path as the sun and moon
   float starVis = smoothstep(0.45, 0.90, u_dark) * rainHide;
   if (starVis > 0.01 && rayDir.y > -0.05) {
+    vec3 k = vec3(0.887, 0.0, -0.461);
     float ca = cos(-u_starAngle);
     float sa = sin(-u_starAngle);
-    vec3 yRot = vec3(
-      rayDir.x * ca - rayDir.z * sa,
-      rayDir.y,
-      rayDir.x * sa + rayDir.z * ca
+    vec3 sRay = normalize(
+      rayDir * ca +
+      cross(k, rayDir) * sa +
+      k * dot(k, rayDir) * (1.0 - ca)
     );
-    float pitch = sin(u_starAngle) * 0.35;
-    float cp = cos(-pitch);
-    float sp = sin(-pitch);
-    vec3 sRay = normalize(vec3(
-      yRot.x,
-      yRot.y * cp - yRot.z * sp,
-      yRot.y * sp + yRot.z * cp
-    ));
     vec2 starGrid = vec2(atan(sRay.x, -sRay.z), asin(clamp(sRay.y, -1.0, 1.0))) * 46.0;
     vec2 cell = floor(starGrid);
     vec2 local = fract(starGrid) - 0.5;
@@ -463,16 +456,20 @@ void main() {
   }
 
   float sunAlt = clamp((sDir.y + 0.04) / 0.46, 0.0, 1.0);
+  float sunHorizVis = smoothstep(-0.11, -0.02, sDir.y);
   float sunLow = 1.0 - smoothstep(-0.04, 0.50, sDir.y);
   float sunCos = max(dot(rayDir, sDir), 0.0);
   float sunEdge = mix(0.99972, 0.99930, sunAlt);
   float sunDisc = smoothstep(sunEdge, 0.99977, sunCos);
   float sunZenithBoost = 1.0 + smoothstep(0.10, 1.0, max(sDir.y, 0.0)) * 1.4;
-  float sunHalo = (pow(sunCos, 5.0) * 0.14 + pow(sunCos, 18.0) * 0.22 + pow(sunCos, 90.0) * 0.42) * mix(0.40, 1.0, sunAlt) * sunZenithBoost;
-  vec3 sunColor = mix(vec3(1.0, 0.95, 0.84), vec3(1.0, 0.24, 0.08), sunLow);
-  vec3 sunDiscColor = mix(vec3(1.0, 0.99, 0.94), vec3(1.0, 0.34, 0.12), sunLow * 0.92);
+  float sunWideHalo = pow(sunCos, 5.0) * 0.14 * sunAlt;
+  float sunTightGlow = (pow(sunCos, 22.0) * 0.28 + pow(sunCos, 110.0) * 0.58) * sunHorizVis;
+  float sunHalo = (sunWideHalo + sunTightGlow) * sunZenithBoost;
+  vec3 sunColor = mix(vec3(1.0, 0.95, 0.84), vec3(1.0, 0.20, 0.05), sunLow);
+  vec3 sunDiscColor = mix(vec3(1.0, 0.99, 0.94), vec3(1.0, 0.24, 0.07), sunLow * 0.96);
+  float sunContrib = (sunHalo + sunDisc * 1.25 * sunZenithBoost) * rainHide;
   col += (sunColor * sunHalo + sunDiscColor * sunDisc * 1.25 * sunZenithBoost) * rainHide;
-  skyAlpha = max(skyAlpha, sunDisc * rainHide);
+  skyAlpha = max(skyAlpha, clamp(sunContrib, 0.0, 1.0));
 
   vec3 mDir = normalize(u_moonDir);
   float moonCos = max(dot(rayDir, mDir), 0.0);
@@ -482,9 +479,10 @@ void main() {
   float moonR = 0.022;
   vec2 mLocal = vec2(dot(rayDir, mRight), dot(rayDir, mUp)) / moonR;
   float mDist = length(mLocal);
-  float moonHalo = pow(moonCos, 32.0) * 0.07 + pow(moonCos, 240.0) * 0.10;
   float moonLow = 1.0 - smoothstep(-0.04, 0.50, mDir.y);
-  vec3 moonGlow = mix(vec3(0.62, 0.78, 0.98), vec3(1.0, 0.34, 0.18), moonLow * 0.90) * moonHalo;
+  float moonHorizVis = smoothstep(-0.11, -0.02, mDir.y);
+  float moonHalo = (pow(moonCos, 28.0) * (0.07 + moonLow * 0.12) + pow(moonCos, 160.0) * (0.10 + moonLow * 0.18)) * moonHorizVis;
+  vec3 moonGlow = mix(vec3(0.62, 0.78, 0.98), vec3(1.0, 0.26, 0.10), moonLow * 0.95) * moonHalo;
   if (mDist < 1.0 && dot(rayDir, mDir) > 0.0) {
     float moonEdge = smoothstep(1.0, 0.94, mDist);
     float mz = sqrt(max(0.0, 1.0 - mDist * mDist));
@@ -535,7 +533,7 @@ void main() {
     moonTex *= 0.90 + 0.16 * craters;
     moonTex *= fullMoonLimb;
     // Atmospheric Rayleigh scattering tints the moon reddish-amber when rising or setting near the horizon
-    moonTex *= mix(vec3(1.0), vec3(1.08, 0.42, 0.24), moonLow * 0.95);
+    moonTex *= mix(vec3(1.0), vec3(1.16, 0.34, 0.16), moonLow * 0.96);
 
     float moonA = moonEdge * rainHide;
     col = col * (1.0 - moonA) + moonTex * 0.96 * moonA;
@@ -557,7 +555,7 @@ void main() {
       float dLit = cloudDensity(cp + sunStep, u_rain);
       float rawShadow = clamp(0.62 + (d - dLit) * 1.15, 0.22, 0.96);
       float selfShadow = mix(0.58, rawShadow, smoothstep(0.15, 0.65, d));
-      float cloudEvening = u_evening * (1.0 - smoothstep(0.05, 0.45, u_dark));
+      float cloudEvening = u_evening * (1.0 - smoothstep(0.0, 0.30, u_dark));
       vec3 dayHighlight = mix(vec3(1.0, 0.995, 0.985), vec3(1.0, 0.62, 0.46), cloudEvening * 0.72);
       vec3 dayShade = mix(vec3(0.64, 0.73, 0.84), vec3(0.48, 0.38, 0.46), cloudEvening * 0.60);
       vec3 dayCloud = mix(dayShade, dayHighlight, selfShadow);
@@ -567,8 +565,7 @@ void main() {
       nightCloud = mix(nightCloud, vec3(0.02, 0.03, 0.055), u_rain * 0.88);
       vec3 cloudCol = mix(dayCloud, nightCloud, u_dark);
       cloudCol += vec3(0.55, 0.65, 0.88) * u_lightning * (0.45 + selfShadow * 0.55);
-      float softD = pow(d, 1.8);
-      float cloudOpacity = mix(0.86, 0.96, u_rain) * softD;
+      float cloudOpacity = mix(0.90, 0.96, u_rain) * d;
       col = col * (1.0 - cloudOpacity) + cloudCol * cloudOpacity;
       skyAlpha = max(skyAlpha, cloudOpacity);
     }
@@ -3378,14 +3375,77 @@ function LakesideMeadowComponent() {
       lastPtr.active = false;
       if (!heldTuft && container.parentElement) container.parentElement.style.cursor = "";
     };
+    const touchPan = {
+      active: false,
+      startX: 0,
+      startY: 0,
+      startYaw: 0,
+      mode: "pending" as "pending" | "horizontal" | "vertical",
+    };
+
+    const onTouchStart = (e: Event) => {
+      const te = e as TouchEvent;
+      const targetEl = te.target as HTMLElement | null;
+      if (targetEl?.closest("button, a, input, [role='button']")) {
+        touchPan.active = false;
+        return;
+      }
+      if (te.touches.length !== 1) {
+        touchPan.active = false;
+        return;
+      }
+      const t = te.touches[0];
+      touchPan.active = true;
+      touchPan.startX = t.clientX;
+      touchPan.startY = t.clientY;
+      touchPan.startYaw = targetYawRef.current;
+      touchPan.mode = "pending";
+    };
+
     const onTouchMove = (e: Event) => {
       const te = e as TouchEvent;
       const targetEl = te.target as HTMLElement | null;
-      if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
-      if (te.touches[0] && window.innerWidth >= 768) pushPointerSample(te.touches[0].clientX, te.touches[0].clientY);
+      if (!touchPan.active && targetEl?.closest("button, a, input, [role='button']")) return;
+      const t = te.touches[0];
+      if (!t) return;
+      if (window.innerWidth >= 768) {
+        pushPointerSample(t.clientX, t.clientY);
+      }
+
+      if (!touchPan.active || te.touches.length !== 1) return;
+      const dx = t.clientX - touchPan.startX;
+      const dy = t.clientY - touchPan.startY;
+      if (touchPan.mode === "pending") {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          touchPan.mode = "horizontal";
+          heldTuft = null;
+          dragYawState = {
+            pointerId: -1,
+            startX: touchPan.startX,
+            startYaw: touchPan.startYaw,
+          };
+        } else {
+          touchPan.mode = "vertical";
+          dragYawState = null;
+          heldTuft = null;
+          return;
+        }
+      }
+
+      if (touchPan.mode === "horizontal") {
+        te.preventDefault();
+        autoRotateRef.current = false;
+        const vw = Math.max(320, window.innerWidth);
+        const yawRange = Math.PI * 3.0;
+        targetYawRef.current = touchPan.startYaw - (dx / vw) * yawRange;
+      }
     };
+
     const onTouchEnd = (e: Event) => {
       const targetEl = e.target as HTMLElement | null;
+      touchPan.active = false;
+      dragYawState = null;
       if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
       hover.targetStrength = 0;
       lastPtr.active = false;
@@ -3395,8 +3455,10 @@ function LakesideMeadowComponent() {
     heroEl.addEventListener("pointerdown", onPointerDown, { passive: true });
     heroEl.addEventListener("pointermove", onPointerMove, { passive: true });
     heroEl.addEventListener("pointerleave", onPointerLeave, { passive: true });
-    heroEl.addEventListener("touchmove", onTouchMove, { passive: true });
+    heroEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    heroEl.addEventListener("touchmove", onTouchMove, { passive: false });
     heroEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    heroEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     window.addEventListener("pointerup", releasePluckedTuft, { passive: true });
     window.addEventListener("pointercancel", releasePluckedTuft, { passive: true });
 
@@ -4941,8 +5003,10 @@ function LakesideMeadowComponent() {
       heroEl.removeEventListener("pointerdown", onPointerDown);
       heroEl.removeEventListener("pointermove", onPointerMove);
       heroEl.removeEventListener("pointerleave", onPointerLeave);
+      heroEl.removeEventListener("touchstart", onTouchStart);
       heroEl.removeEventListener("touchmove", onTouchMove);
       heroEl.removeEventListener("touchend", onTouchEnd);
+      heroEl.removeEventListener("touchcancel", onTouchEnd);
       window.removeEventListener("pointerup", releasePluckedTuft);
       window.removeEventListener("pointercancel", releasePluckedTuft);
       if (container.parentElement) container.parentElement.style.cursor = "";
@@ -5004,7 +5068,11 @@ function LakesideMeadowComponent() {
         className="pointer-events-none select-none fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] inset-x-0 px-4 z-[40] flex flex-col items-center gap-2.5"
       >
         {timeOpen && (
-          <div className="pointer-events-auto w-[calc(100vw-2rem)] sm:w-auto flex flex-col gap-1 rounded-2xl border border-white/35 bg-white/85 px-3 py-1.5 shadow-lg backdrop-blur-md dark:border-white/15 dark:bg-slate-900/85">
+          <div
+            onTouchStart={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto w-[calc(100vw-2rem)] sm:w-auto flex flex-col gap-1 rounded-2xl border border-white/35 bg-white/85 px-3 py-1.5 shadow-lg backdrop-blur-md dark:border-white/15 dark:bg-slate-900/85"
+          >
             <div className="flex items-center gap-2.5">
               <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 min-w-[64px]">
                 {formatTime12h(customHour ?? autoDisplayHour)}
@@ -5038,7 +5106,7 @@ function LakesideMeadowComponent() {
                   }
                 }}
                 aria-label="Custom time of day"
-                className="flex-1 min-w-0 sm:flex-none sm:w-64 xl:w-80 accent-accent cursor-pointer"
+                className="flex-1 min-w-0 sm:flex-none sm:w-64 xl:w-80 accent-slate-950 dark:accent-white cursor-pointer"
               />
               <button
                 type="button"
@@ -5130,7 +5198,7 @@ function LakesideMeadowComponent() {
               aria-pressed={timeOpen || customHour !== null}
               title="Custom time of day"
               className={`flex h-8.5 w-8.5 items-center justify-center rounded-full border shadow-lg backdrop-blur-md transition-colors cursor-pointer ${timeOpen || customHour !== null
-                ? "border-accent/60 bg-accent text-white"
+                ? "border-slate-950/70 bg-slate-950 text-white dark:border-white/70 dark:bg-white dark:text-slate-950"
                 : "border-white/35 bg-white/75 text-slate-800 hover:bg-white/90 dark:border-white/15 dark:bg-slate-900/75 dark:text-slate-200 dark:hover:bg-slate-800/90"
                 }`}
             >
@@ -5144,7 +5212,7 @@ function LakesideMeadowComponent() {
               aria-pressed={soundOn}
               title={soundOn ? "Sound on" : "Sound off"}
               className={`flex h-8.5 w-8.5 items-center justify-center rounded-full border shadow-lg backdrop-blur-md transition-colors cursor-pointer ${soundOn
-                ? "border-accent/60 bg-accent text-white"
+                ? "border-slate-950/70 bg-slate-950 text-white dark:border-white/70 dark:bg-white dark:text-slate-950"
                 : "border-white/35 bg-white/75 text-slate-800 hover:bg-white/90 dark:border-white/15 dark:bg-slate-900/75 dark:text-slate-200 dark:hover:bg-slate-800/90"
                 }`}
             >
