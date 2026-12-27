@@ -374,7 +374,7 @@ float cloudDensity(vec2 cp, float rain) {
   float detail = fbm(cp * 2.6 + vec2(5.1, -3.4));
   float wispy = noise(cp * 6.2 + vec2(1.7, 8.3));
   float n = base * 0.58 + detail * 0.28 + wispy * 0.14;
-  return smoothstep(0.42 - rain * 0.20, 0.64 - rain * 0.15, n);
+  return smoothstep(0.38 - rain * 0.20, 0.78 - rain * 0.15, n);
 }
 
 void main() {
@@ -385,18 +385,19 @@ void main() {
 
   vec3 sDir = normalize(u_sunDir);
   float sunSide = smoothstep(-0.28, 0.28, rayDir.x * sDir.x);
-  float isSunrise = smoothstep(0.10, -0.22, sDir.x) * u_evening;
+  float skyEvening = u_evening * (1.0 - smoothstep(0.55, 0.96, u_dark));
+  float isSunrise = smoothstep(0.10, -0.22, sDir.x) * skyEvening;
 
-  vec3 dayTop = mix(vec3(0.11, 0.41, 0.77), vec3(0.28, 0.48, 0.78), u_evening);
+  vec3 dayTop = mix(vec3(0.11, 0.41, 0.77), vec3(0.28, 0.48, 0.78), skyEvening);
   vec3 dayMid = mix(
     vec3(0.60, 0.80, 0.94),
     mix(vec3(0.74, 0.34, 0.28), vec3(0.96, 0.22, 0.12), sunSide),
-    u_evening
+    skyEvening
   );
   vec3 dayHor = mix(
     vec3(0.78, 0.86, 0.93),
     mix(vec3(0.84, 0.28, 0.18), vec3(1.0, 0.16, 0.08), sunSide),
-    u_evening
+    skyEvening
   );
   dayTop = mix(dayTop, vec3(0.40, 0.65, 0.92), isSunrise * 0.58);
   dayMid = mix(dayMid, vec3(0.74, 0.76, 0.88), isSunrise * 0.45);
@@ -461,25 +462,29 @@ void main() {
     }
   }
 
-  float sunAlt = clamp((sDir.y + 0.04) / 0.24, 0.0, 1.0);
+  float sunAlt = clamp((sDir.y + 0.04) / 0.46, 0.0, 1.0);
+  float sunLow = 1.0 - smoothstep(-0.04, 0.50, sDir.y);
   float sunCos = max(dot(rayDir, sDir), 0.0);
   float sunEdge = mix(0.99972, 0.99930, sunAlt);
   float sunDisc = smoothstep(sunEdge, 0.99977, sunCos);
-  float sunHalo = (pow(sunCos, 22.0) * 0.14 + pow(sunCos, 160.0) * 0.30) * mix(0.35, 1.0, sunAlt);
-  vec3 sunColor = mix(vec3(1.0, 0.95, 0.84), vec3(1.0, 0.26, 0.10), u_evening);
-  col += (sunColor * sunHalo + vec3(1.0, 0.98, 0.92) * sunDisc * 1.08) * rainHide;
+  float sunZenithBoost = 1.0 + smoothstep(0.10, 1.0, max(sDir.y, 0.0)) * 1.4;
+  float sunHalo = (pow(sunCos, 5.0) * 0.14 + pow(sunCos, 18.0) * 0.22 + pow(sunCos, 90.0) * 0.42) * mix(0.40, 1.0, sunAlt) * sunZenithBoost;
+  vec3 sunColor = mix(vec3(1.0, 0.95, 0.84), vec3(1.0, 0.24, 0.08), sunLow);
+  vec3 sunDiscColor = mix(vec3(1.0, 0.99, 0.94), vec3(1.0, 0.34, 0.12), sunLow * 0.92);
+  col += (sunColor * sunHalo + sunDiscColor * sunDisc * 1.25 * sunZenithBoost) * rainHide;
   skyAlpha = max(skyAlpha, sunDisc * rainHide);
 
   vec3 mDir = normalize(u_moonDir);
   float moonCos = max(dot(rayDir, mDir), 0.0);
-  vec3 mRight = normalize(cross(vec3(0.0, 1.0, 0.0), mDir));
+  vec3 mUpRef = abs(mDir.y) > 0.99 ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0);
+  vec3 mRight = normalize(cross(mUpRef, mDir));
   vec3 mUp = cross(mDir, mRight);
   float moonR = 0.022;
   vec2 mLocal = vec2(dot(rayDir, mRight), dot(rayDir, mUp)) / moonR;
   float mDist = length(mLocal);
   float moonHalo = pow(moonCos, 32.0) * 0.07 + pow(moonCos, 240.0) * 0.10;
-  float moonLow = 1.0 - clamp((mDir.y + 0.02) / 0.22, 0.0, 1.0);
-  vec3 moonGlow = mix(vec3(0.62, 0.78, 0.98), vec3(0.96, 0.44, 0.26), moonLow * 0.85) * moonHalo;
+  float moonLow = 1.0 - smoothstep(-0.04, 0.50, mDir.y);
+  vec3 moonGlow = mix(vec3(0.62, 0.78, 0.98), vec3(1.0, 0.34, 0.18), moonLow * 0.90) * moonHalo;
   if (mDist < 1.0 && dot(rayDir, mDir) > 0.0) {
     float moonEdge = smoothstep(1.0, 0.94, mDist);
     float mz = sqrt(max(0.0, 1.0 - mDist * mDist));
@@ -530,7 +535,7 @@ void main() {
     moonTex *= 0.90 + 0.16 * craters;
     moonTex *= fullMoonLimb;
     // Atmospheric Rayleigh scattering tints the moon reddish-amber when rising or setting near the horizon
-    moonTex *= mix(vec3(1.0), vec3(1.08, 0.54, 0.34), moonLow * 0.92);
+    moonTex *= mix(vec3(1.0), vec3(1.08, 0.42, 0.24), moonLow * 0.95);
 
     float moonA = moonEdge * rainHide;
     col = col * (1.0 - moonA) + moonTex * 0.96 * moonA;
@@ -552,8 +557,9 @@ void main() {
       float dLit = cloudDensity(cp + sunStep, u_rain);
       float rawShadow = clamp(0.62 + (d - dLit) * 1.15, 0.22, 0.96);
       float selfShadow = mix(0.58, rawShadow, smoothstep(0.15, 0.65, d));
-      vec3 dayHighlight = mix(vec3(1.0, 0.995, 0.985), vec3(1.0, 0.48, 0.34), u_evening * 0.85);
-      vec3 dayShade = mix(vec3(0.64, 0.73, 0.84), vec3(0.56, 0.26, 0.28), u_evening * 0.85);
+      float cloudEvening = u_evening * (1.0 - smoothstep(0.05, 0.45, u_dark));
+      vec3 dayHighlight = mix(vec3(1.0, 0.995, 0.985), vec3(1.0, 0.62, 0.46), cloudEvening * 0.72);
+      vec3 dayShade = mix(vec3(0.64, 0.73, 0.84), vec3(0.48, 0.38, 0.46), cloudEvening * 0.60);
       vec3 dayCloud = mix(dayShade, dayHighlight, selfShadow);
       vec3 dayStormCloud = mix(vec3(0.18, 0.22, 0.27), vec3(0.36, 0.41, 0.47), selfShadow);
       dayCloud = mix(dayCloud, dayStormCloud, u_rain * 0.95);
@@ -561,7 +567,8 @@ void main() {
       nightCloud = mix(nightCloud, vec3(0.02, 0.03, 0.055), u_rain * 0.88);
       vec3 cloudCol = mix(dayCloud, nightCloud, u_dark);
       cloudCol += vec3(0.55, 0.65, 0.88) * u_lightning * (0.45 + selfShadow * 0.55);
-      float cloudOpacity = mix(0.90, 0.96, u_rain) * d;
+      float softD = pow(d, 1.8);
+      float cloudOpacity = mix(0.86, 0.96, u_rain) * softD;
       col = col * (1.0 - cloudOpacity) + cloudCol * cloudOpacity;
       skyAlpha = max(skyAlpha, cloudOpacity);
     }
@@ -1505,21 +1512,23 @@ void main() {
 
   // Reflected sun disc & warm sunset glow on the lake surface
   vec3 sDir = normalize(u_sunDir);
+  float sunLow = 1.0 - smoothstep(-0.04, 0.50, sDir.y);
   float rSunCos = max(dot(R, sDir), 0.0);
   float sunDiscRefl = smoothstep(0.9975, 0.9993, rSunCos);
-  float sunGlowRefl = pow(rSunCos, 16.0) * 0.35 + pow(rSunCos, 120.0) * 0.45;
-  vec3 sunReflTint = mix(vec3(1.0, 0.94, 0.78), vec3(1.0, 0.42, 0.16), u_evening);
-  reflCol += sunReflTint * (sunGlowRefl + sunDiscRefl * 1.15) * (1.0 - u_dark * 0.75) * (1.0 - u_rain * 0.85);
+  float sunGlowRefl = pow(rSunCos, 6.0) * 0.12 + pow(rSunCos, 18.0) * 0.20 + pow(rSunCos, 90.0) * 0.32;
+  vec3 sunReflTint = mix(vec3(1.0, 0.94, 0.78), vec3(1.0, 0.32, 0.12), sunLow);
+  float sunZenithBoost = 1.0 + smoothstep(0.10, 1.0, max(sDir.y, 0.0)) * 1.2;
+  reflCol += sunReflTint * (sunGlowRefl * 1.4 + sunDiscRefl * 1.20) * sunZenithBoost * (1.0 - u_dark * 0.75) * (1.0 - u_rain * 0.85);
 
   // Shimmering sun / moon specular reflection path across wave crests
   float rainHide = smoothstep(0.65, 0.0, u_rain);
-  float sunSpec = pow(rSunCos, 190.0) * 1.75 + pow(rSunCos, 24.0) * 0.34;
-  vec3 sunGlint = mix(vec3(1.0, 0.94, 0.78), vec3(1.0, 0.40, 0.16), u_evening);
+  float sunSpec = (pow(rSunCos, 190.0) * 3.20 + pow(rSunCos, 24.0) * 0.65) * sunZenithBoost;
+  vec3 sunGlint = mix(vec3(1.0, 0.94, 0.78), vec3(1.0, 0.32, 0.12), sunLow);
   col += sunGlint * sunSpec * (1.0 - u_dark * 0.78) * rainHide;
 
   vec3 mDir = normalize(u_moonDir);
-  float moonLow = 1.0 - clamp((mDir.y + 0.02) / 0.22, 0.0, 1.0);
-  vec3 moonTint = mix(vec3(0.75, 0.86, 1.0), vec3(1.06, 0.42, 0.24), moonLow * 0.92);
+  float moonLow = 1.0 - smoothstep(-0.04, 0.50, mDir.y);
+  vec3 moonTint = mix(vec3(0.75, 0.86, 1.0), vec3(1.06, 0.38, 0.20), moonLow * 0.95);
   float rMoonCos = max(dot(R, mDir), 0.0);
   float moonDiscRefl = smoothstep(0.9975, 0.9993, rMoonCos);
   float moonSpec = pow(rMoonCos, 160.0) * 0.95 + pow(rMoonCos, 24.0) * 0.16;
@@ -2222,9 +2231,12 @@ function LakesideMeadowComponent() {
   const weatherRef = useRef<WeatherMode>("clear");
 
   const [customHour, setCustomHour] = useState<number | null>(null);
+  const [autoDisplayHour, setAutoDisplayHour] = useState<number>(() => (isDark ? 22.0 : 14.5));
   const customHourRef = useRef<number | null>(null);
   const sliderTargetRef = useRef<number | null>(null);
   const prevSliderHourRef = useRef<number | null>(null);
+  const timeSliderRef = useRef<HTMLInputElement>(null);
+  const timeOpenRef = useRef(false);
   const controlsRef = useRef<HTMLDivElement>(null);
   const windDirRef = useRef<[number, number]>([0.94, 0.34]);
   useEffect(() => {
@@ -2234,6 +2246,9 @@ function LakesideMeadowComponent() {
     ambientAudio.setDark(isDark);
   }, [isDark, weather, customHour]);
   const [timeOpen, setTimeOpen] = useState(false);
+  useEffect(() => {
+    timeOpenRef.current = timeOpen;
+  }, [timeOpen]);
   const targetYawRef = useRef(0);
   const autoRotateRef = useRef(true);
 
@@ -3127,6 +3142,23 @@ function LakesideMeadowComponent() {
       const targetEl = pe.target as HTMLElement | null;
       if (targetEl?.closest("button, a, input, [role='button']")) return;
 
+      if (window.innerWidth < 768) {
+        if (pe.pointerType === "mouse") {
+          dragYawState = {
+            pointerId: pe.pointerId,
+            startX: pe.clientX,
+            startYaw: targetYawRef.current,
+          };
+          try {
+            if (heroEl instanceof HTMLElement) heroEl.setPointerCapture(pe.pointerId);
+          } catch {
+            // ignore if pointer capture is unsupported
+          }
+          document.body.style.cursor = "grabbing";
+        }
+        return;
+      }
+
       const rect = glCanvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       const lx = pe.clientX - rect.left;
@@ -3303,7 +3335,7 @@ function LakesideMeadowComponent() {
       if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
       pushPointerSample(pe.clientX, pe.clientY);
 
-      if (!heldTuft && pe.pointerType === "mouse") {
+      if (!heldTuft && pe.pointerType === "mouse" && window.innerWidth >= 768) {
         const rect = glCanvas.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
           const ndcX = ((pe.clientX - rect.left) / rect.width) * 2 - 1;
@@ -3350,7 +3382,7 @@ function LakesideMeadowComponent() {
       const te = e as TouchEvent;
       const targetEl = te.target as HTMLElement | null;
       if (!heldTuft && targetEl?.closest("button, a, input, [role='button']")) return;
-      if (te.touches[0]) pushPointerSample(te.touches[0].clientX, te.touches[0].clientY);
+      if (te.touches[0] && window.innerWidth >= 768) pushPointerSample(te.touches[0].clientX, te.touches[0].clientY);
     };
     const onTouchEnd = (e: Event) => {
       const targetEl = e.target as HTMLElement | null;
@@ -3465,6 +3497,7 @@ function LakesideMeadowComponent() {
         ? localHour
         : 14.5;
     let prevThemeIsDark = isDarkRef.current;
+    let lastAutoUiHour = -1;
     let celestialHour = simAutoHour;
 
     const renderFrame = (now: number) => {
@@ -3535,6 +3568,18 @@ function LakesideMeadowComponent() {
         sliderTargetRef.current = celestialHour;
       }
       const nextMod = ((celestialHour % 24) + 24) % 24;
+      if (customH === null) {
+        if (timeSliderRef.current) {
+          timeSliderRef.current.value = nextMod.toFixed(2);
+        }
+        if (
+          timeOpenRef.current &&
+          (Math.abs(nextMod - lastAutoUiHour) >= 0.04 || Math.abs(nextMod - lastAutoUiHour) > 12)
+        ) {
+          lastAutoUiHour = nextMod;
+          setAutoDisplayHour(nextMod);
+        }
+      }
       const nowCelestialIsNight = nextMod < 6.25 || nextMod >= 17.75;
       if (prevCelestialIsNight !== nowCelestialIsNight && customH === null && autoDiffH < 0.5) {
         if (nowCelestialIsNight !== isDarkRef.current) {
@@ -3543,16 +3588,14 @@ function LakesideMeadowComponent() {
         }
       }
 
-      // Sun: rises at 6:15 AM from the same meadow-left east horizon, arcs overhead, and sets at 5:45 PM in the opposite lake direction
+      // Sun: rises at 6:15 AM from the meadow-left east horizon, arcs 90° overhead (zenith), and sets completely below horizon by 5:45 PM
       const sunProgress = (nextMod - 6.25) / 11.5;
       const sunPClamped = Math.max(-0.18, Math.min(1.18, sunProgress));
-      const sunPhi = sunPClamped * Math.PI;
-      const sunY = Math.sin(sunPhi) * 0.37 - 0.07;
-      const sunHorizR = Math.sqrt(Math.max(0.08, 1 - sunY * sunY));
-      const sunHx = Math.cos(sunPhi) * -0.461 + Math.sin(sunPhi) * 0.887;
-      const sunHz = Math.sin(sunPhi) * -0.461 + Math.cos(sunPhi) * -0.887;
-      const sunX = sunHx * sunHorizR;
-      const sunZ = sunHz * sunHorizR;
+      const sunPhi = (sunPClamped * 1.04 - 0.02) * Math.PI;
+      const sunY = Math.sin(sunPhi);
+      const sunHoriz = Math.cos(sunPhi);
+      const sunX = -0.461 * sunHoriz;
+      const sunZ = -0.887 * sunHoriz;
       const sunDir: [number, number, number] = [sunX, sunY, sunZ];
       const evening = Math.max(0, Math.min(1, 1 - (sunY + 0.05) / 0.20));
 
@@ -3560,11 +3603,10 @@ function LakesideMeadowComponent() {
         const u = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
         return u * u * (3 - 2 * u);
       };
-      // Natural twilight curve from sun elevation (morning ~5:15-6:40 AM, evening ~4:55-6:35 PM)
-      // Sunrise brightens slightly earlier for more morning light; sunset stays unchanged.
+      // Sky only turns dark after the sun has dipped below the horizon
       const sunriseBias = Math.max(0, Math.min(1, (-sunX + 0.05) / 0.28));
       const targetDark =
-        1 - smoothstep01(-0.15 - sunriseBias * 0.04, 0.015 - sunriseBias * 0.055, sunY);
+        1 - smoothstep01(-0.16 - sunriseBias * 0.03, -0.035 - sunriseBias * 0.03, sunY);
 
       const wMode = weatherRef.current;
       const targetWind = wMode === "wind" ? 1 : wMode === "rain" ? 0.35 : 0;
@@ -3613,7 +3655,16 @@ function LakesideMeadowComponent() {
         cloudOffsetX += dt * cloudSpeed * curWindDirX;
         cloudOffsetY += dt * cloudSpeed * curWindDirZ;
         wheelAngle += dt * (0.95 + windVal * 2.2 + rainVal * 0.7);
-        simAutoHour = (simAutoHour + dt * 0.04) % 24;
+        const simMod = ((simAutoHour % 24) + 24) % 24;
+        const simSunPhi = Math.max(-0.18, Math.min(1.18, (simMod - 6.25) / 11.5)) * Math.PI;
+        const simMoonH = simMod >= 12.0 ? simMod - 18.25 : simMod + 5.75;
+        const simMoonPhi = Math.max(-0.18, Math.min(1.18, simMoonH / 11.5)) * Math.PI;
+        const nearHorizon = Math.max(
+          1 - Math.min(1, Math.abs(Math.sin(simSunPhi)) / 0.34),
+          1 - Math.min(1, Math.abs(Math.sin(simMoonPhi)) / 0.34),
+        );
+        const autoRate = 0.04 * (1 - nearHorizon * 0.82);
+        simAutoHour = (simAutoHour + dt * autoRate) % 24;
 
         // Lightning & Thunder during rain
         if (rainVal > 0.55) {
@@ -3683,13 +3734,11 @@ function LakesideMeadowComponent() {
       const nightHours = nextMod >= 12.0 ? nextMod - 18.25 : nextMod + 5.75;
       const moonProgress = nightHours / 11.5;
       const moonPClamped = Math.max(-0.18, Math.min(1.18, moonProgress));
-      const moonPhi = moonPClamped * Math.PI;
-      const moonY = Math.sin(moonPhi) * 0.35 - 0.07;
-      const moonHorizR = Math.sqrt(Math.max(0.08, 1 - moonY * moonY));
-      const moonHx = Math.cos(moonPhi) * -0.461 + Math.sin(moonPhi) * 0.887;
-      const moonHz = Math.sin(moonPhi) * -0.461 + Math.cos(moonPhi) * -0.887;
-      const moonX = moonHx * moonHorizR;
-      const moonZ = moonHz * moonHorizR;
+      const moonPhi = (moonPClamped * 1.04 - 0.02) * Math.PI;
+      const moonY = Math.sin(moonPhi);
+      const moonHoriz = Math.cos(moonPhi);
+      const moonX = -0.461 * moonHoriz;
+      const moonZ = -0.887 * moonHoriz;
       const moonDir: [number, number, number] = [moonX, moonY, moonZ];
       const starAxisDeg = (moonPhi * 180) / Math.PI;
 
@@ -4958,14 +5007,15 @@ function LakesideMeadowComponent() {
           <div className="pointer-events-auto w-[calc(100vw-2rem)] sm:w-auto flex flex-col gap-1 rounded-2xl border border-white/35 bg-white/85 px-3 py-1.5 shadow-lg backdrop-blur-md dark:border-white/15 dark:bg-slate-900/85">
             <div className="flex items-center gap-2.5">
               <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 min-w-[64px]">
-                {customHour === null ? "Auto" : formatTime12h(customHour)}
+                {formatTime12h(customHour ?? autoDisplayHour)}
               </span>
               <input
+                ref={timeSliderRef}
                 type="range"
                 min={0}
                 max={23.75}
-                step={0.25}
-                value={customHour ?? (isDark ? 21.5 : 14.5)}
+                step={0.05}
+                value={customHour ?? autoDisplayHour}
                 onChange={(e) => {
                   const nextH = parseFloat(e.target.value);
                   const nextIsDay = nextH >= 6.25 && nextH < 17.75;
